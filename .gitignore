@@ -25,3 +25,25 @@ __pycache__/
 *~
 .DS_Store
 Thumbs.db
+
+# Local secrets; keep only sanitized examples
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials/
+
+# ROS recordings and unversioned raw experiment data
+rosbag2_*/
+bags/
+*.bag
+*.db3
+*.mcap
+data/raw/
+artifacts/raw/
+
+# Local media captures
+*.mp4
+*.avi
+*.mov
