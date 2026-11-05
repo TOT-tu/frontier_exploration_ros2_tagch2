@@ -74,7 +74,8 @@ target_link_libraries(${PROJECT_NAME}_node
   ${cpp_typesupport_target}
 )
 execute_process(
-  COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse --verify HEAD
+  COMMAND git -c safe.directory=${CMAKE_CURRENT_SOURCE_DIR}
+    -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse --verify HEAD
   OUTPUT_VARIABLE FRONTIER_EXPLORATION_SOURCE_REVISION
   OUTPUT_STRIP_TRAILING_WHITESPACE
   ERROR_QUIET

@@ -23,8 +23,10 @@ docker exec <container> bash -lc '
 ```
 
 The build embeds `git rev-parse HEAD` from the staged source as
-`source_revision`. Build from a clean committed tree so the message revision has an unambiguous
-meaning. Verify the overlay binary path and checksum directly:
+`source_revision`. The CMake query marks only the exact staged source path as safe for that one
+Git invocation, because `docker cp` can preserve a host UID that differs from the container user;
+it does not change global Git configuration. Build from a clean committed tree so the message
+revision has an unambiguous meaning. Verify the overlay binary path and checksum directly:
 
 ```bash
 docker exec <container> bash -lc '
