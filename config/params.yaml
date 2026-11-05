@@ -255,3 +255,9 @@ frontier_explorer:
     # Maximum number of active suppressed regions kept in memory.
     frontier_suppression_max_regions: 64
 
+    # Read-only post-suppression candidate export for TAG_CH2 integration.
+    # Disabled by default; this publisher never changes selection or dispatch.
+    tag_ch2_candidate_export_enabled: false
+    tag_ch2_candidate_export_topic: explore/tag_ch2/frontier_batch
+    tag_ch2_candidate_export_qos_depth: 10
+

@@ -17,6 +17,7 @@ limitations under the License.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,6 +30,7 @@ limitations under the License.
 #include <geometry_msgs/msg/pose_stamped.hpp>
 
 #include "frontier_exploration_ros2/frontier_suppression.hpp"
+#include "frontier_exploration_ros2/frontier_candidate_export.hpp"
 #include "frontier_exploration_ros2/frontier_policy.hpp"
 #include "frontier_exploration_ros2/frontier_search.hpp"
 #include "frontier_exploration_ros2/decision_map.hpp"
@@ -123,6 +125,9 @@ struct FrontierExplorerCoreParams
   double frontier_suppression_startup_grace_period_s{15.0};
   int frontier_suppression_max_attempt_records{256};
   int frontier_suppression_max_regions{64};
+  // TAG_CH2 read-only observation is opt-in and never feeds data back to selection.
+  bool tag_ch2_candidate_export_enabled{false};
+  std::string tag_ch2_candidate_export_session_id{"UNSPECIFIED"};
 };
 
 // Host callbacks injected by the node wrapper (time, TF pose, action transport, logging).
@@ -130,11 +135,13 @@ struct FrontierExplorerCoreCallbacks
 {
   std::function<int64_t()> now_ns;
   std::function<std::optional<geometry_msgs::msg::Pose>()> get_current_pose;
+  std::function<std::optional<FrontierRobotPoseMetadata>()> get_current_pose_metadata;
   std::function<bool(double timeout_sec)> wait_for_action_server;
   std::function<void(const GoalDispatchRequest &)> dispatch_goal_request;
   std::function<void(const FrontierSequence &)> publish_frontier_markers;
   std::function<void(const geometry_msgs::msg::PoseStamped &)> publish_selected_frontier_pose;
   std::function<void(const nav_msgs::msg::OccupancyGrid &)> publish_optimized_map;
+  std::function<void(const FrontierDecisionBatchObservation &)> publish_candidate_batch;
   // Completion hook lets the ROS-facing node trigger optional post-completion side effects.
   std::function<void()> on_exploration_complete;
   std::function<bool()> debug_outputs_enabled;
@@ -452,10 +459,20 @@ public:
   std::unique_ptr<FrontierSuppression> frontier_suppression_;
   std::optional<int64_t> frontier_suppression_activation_ns_;
 
+  // Monotonic only within tag_ch2_candidate_export_session_id.
+  std::uint64_t candidate_export_next_batch_id{1U};
+
   // Shutdown guard for callbacks racing during teardown.
   bool shutdown_requested{false};
 
 private:
+  struct SuppressionFilterMetadata
+  {
+    int64_t evaluated_at_ns{0};
+    bool runtime_active{false};
+    std::vector<std::size_t> retained_source_indices;
+  };
+
   struct DispatchContext
   {
     std::string goal_kind;
@@ -476,7 +493,16 @@ private:
   bool suppression_enabled() const;
   bool suppression_runtime_active(int64_t now_ns) const;
   bool should_return_to_start_when_all_frontiers_suppressed() const;
-  FrontierSequence filter_frontiers_for_suppression(const FrontierSequence & frontiers);
+  FrontierSequence filter_frontiers_for_suppression(
+    const FrontierSequence & frontiers,
+    SuppressionFilterMetadata * metadata = nullptr);
+  FrontierExportParameterSnapshot candidate_export_parameters() const;
+  void observe_candidate_batch(
+    FrontierDecisionExportEvent event,
+    const FrontierSnapshot & snapshot,
+    const FrontierSequence & filtered_frontiers,
+    const geometry_msgs::msg::Pose & robot_pose,
+    const SuppressionFilterMetadata & suppression_metadata) noexcept;
   double frontier_snapshot_min_goal_distance_for_pose(
     const geometry_msgs::msg::Pose & current_pose);
   void record_failed_frontier_attempt(const std::optional<FrontierLike> & frontier);

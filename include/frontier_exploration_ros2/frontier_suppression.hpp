@@ -124,7 +124,9 @@ public:
   // Drop expired attempt and region entries using the shared suppression TTL.
   void prune_expired(int64_t now_ns);
   // Remove frontier candidates whose selected goal points fall inside a suppressed square region.
-  FrontierSequence filter_frontiers(const FrontierSequence & frontiers) const;
+  FrontierSequence filter_frontiers(
+    const FrontierSequence & frontiers,
+    std::vector<std::size_t> * retained_source_indices = nullptr) const;
   // Record one failed attempt and promote it into a suppression region once the threshold is reached.
   void record_failed_attempt(
     const FrontierLike & frontier,

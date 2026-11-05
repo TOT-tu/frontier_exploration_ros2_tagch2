@@ -11,6 +11,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(action_msgs REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav2_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
@@ -23,15 +24,21 @@ find_package(tf2_ros REQUIRED)
 find_package(visualization_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/TagCh2FrontierCandidate.msg"
+  "msg/TagCh2FrontierExportParameters.msg"
+  "msg/TagCh2FrontierBatch.msg"
   "srv/ControlExploration.srv"
+  DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
 
 add_library(${PROJECT_NAME}_core
+  src/frontier_candidate_export.cpp
   src/decision_map.cpp
   src/frontier_suppression.cpp
   src/frontier_policy.cpp
   src/frontier_search.cpp
   src/frontier_explorer_core_init.cpp
+  src/frontier_explorer_core_candidate_export.cpp
   src/frontier_explorer_core_maps.cpp
   src/frontier_explorer_core_frontiers.cpp
   src/frontier_explorer_core_suppression.cpp
@@ -51,6 +58,7 @@ ament_target_dependencies(${PROJECT_NAME}_core
 )
 
 add_library(${PROJECT_NAME}_node
+  src/frontier_candidate_export_ros.cpp
   src/frontier_explorer_node.cpp
 )
 target_include_directories(${PROJECT_NAME}_node PUBLIC
@@ -65,8 +73,20 @@ rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typ
 target_link_libraries(${PROJECT_NAME}_node
   ${cpp_typesupport_target}
 )
+execute_process(
+  COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse --verify HEAD
+  OUTPUT_VARIABLE FRONTIER_EXPLORATION_SOURCE_REVISION
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET
+)
+if(NOT FRONTIER_EXPLORATION_SOURCE_REVISION)
+  set(FRONTIER_EXPLORATION_SOURCE_REVISION "UNKNOWN")
+endif()
+target_compile_definitions(${PROJECT_NAME}_node PRIVATE
+  FRONTIER_EXPLORATION_SOURCE_REVISION="${FRONTIER_EXPLORATION_SOURCE_REVISION}")
 ament_target_dependencies(${PROJECT_NAME}_node
   action_msgs
+  builtin_interfaces
   geometry_msgs
   nav2_msgs
   nav_msgs
@@ -143,6 +163,11 @@ install(
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+
+install(PROGRAMS
+  scripts/tag_ch2_candidate_export_recorder.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 install(
@@ -281,12 +306,33 @@ if(BUILD_TESTING)
     tf2_ros
     visualization_msgs
   )
+
+  ament_add_gtest(test_candidate_export
+    test/test_candidate_export.cpp
+  )
+  target_link_libraries(test_candidate_export
+    ${PROJECT_NAME}_core
+    ${PROJECT_NAME}_node
+    ${cpp_typesupport_target}
+  )
+  target_include_directories(test_candidate_export PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  ament_target_dependencies(test_candidate_export
+    action_msgs
+    builtin_interfaces
+    geometry_msgs
+    nav_msgs
+    rclcpp
+    std_msgs
+  )
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)
 ament_export_dependencies(
   action_msgs
+  builtin_interfaces
   geometry_msgs
   nav2_msgs
   nav_msgs

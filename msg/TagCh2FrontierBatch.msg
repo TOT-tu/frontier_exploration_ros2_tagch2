@@ -1,0 +1,34 @@
+uint8 EVENT_NORMAL_SELECTION=1
+uint8 EVENT_ESCAPE_SELECTION=2
+uint8 EVENT_PREEMPTION_RESELECTION=3
+uint8 EVENT_SUPPRESSION_CLEARED_RESELECTION=4
+
+uint8 OUTCOME_CANDIDATES_AVAILABLE=1
+uint8 OUTCOME_NO_CANDIDATES=2
+uint8 OUTCOME_ALL_SUPPRESSED=3
+
+std_msgs/Header header
+uint32 schema_version
+string source_revision
+string source_kind
+string session_id
+uint64 batch_id
+uint8 event_type
+uint8 outcome
+bool suppression_filter_executed
+bool suppression_enabled
+bool suppression_runtime_active
+uint32 candidates_before_suppression
+uint32 candidates_after_suppression
+int64 map_generation
+int64 decision_map_generation
+int64 costmap_generation
+int64 local_costmap_generation
+int32 robot_map_cell_x
+int32 robot_map_cell_y
+float64 search_min_goal_distance
+geometry_msgs/Pose robot_pose
+builtin_interfaces/Time robot_pose_stamp
+string robot_pose_source
+frontier_exploration_ros2/TagCh2FrontierExportParameters parameters
+frontier_exploration_ros2/TagCh2FrontierCandidate[] candidates

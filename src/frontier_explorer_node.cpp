@@ -15,6 +15,7 @@ limitations under the License.
 */
 
 #include "frontier_exploration_ros2/frontier_explorer_node.hpp"
+#include "frontier_exploration_ros2/frontier_candidate_export_ros.hpp"
 
 #include <action_msgs/msg/goal_status.hpp>
 #include <action_msgs/srv/cancel_goal.hpp>
@@ -25,6 +26,7 @@ limitations under the License.
 #include <tf2/exceptions.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -42,8 +44,21 @@ namespace frontier_exploration_ros2
 namespace
 {
 
+#ifndef FRONTIER_EXPLORATION_SOURCE_REVISION
+#define FRONTIER_EXPLORATION_SOURCE_REVISION "UNKNOWN"
+#endif
+
 constexpr std::size_t kStartupMapRateSampleCount = 3;
 constexpr double kStartupMapRateStabilityTolerance = 0.25;
+
+std::string make_candidate_export_session_id()
+{
+  static std::atomic<std::uint64_t> sequence{0U};
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
+  return "frontier-explorer-" + std::to_string(nanoseconds) + "-" +
+         std::to_string(++sequence);
+}
 
 // Adapts Nav2 goal handle API to the core's transport-agnostic interface.
 class NavigateGoalHandleAdapter : public GoalHandleInterface
@@ -146,6 +161,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<int>("frontier_suppression_max_regions", 64);
   this->declare_parameter<bool>("completion_event_enabled", false);
   this->declare_parameter<std::string>("completion_event_topic", "exploration_complete");
+  this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
+  this->declare_parameter<std::string>(
+    "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
+  this->declare_parameter<int>("tag_ch2_candidate_export_qos_depth", 10);
 
   // Read navigation/exploration behavior parameters first; QoS parsing is handled separately.
   params_.map_topic = this->get_parameter("map_topic").as_string();
@@ -235,6 +254,21 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     "frontier_suppression_max_attempt_records").as_int();
   params_.frontier_suppression_max_regions = this->get_parameter(
     "frontier_suppression_max_regions").as_int();
+  candidate_export_enabled_ = this->get_parameter(
+    "tag_ch2_candidate_export_enabled").as_bool();
+  candidate_export_topic_ = this->get_parameter(
+    "tag_ch2_candidate_export_topic").as_string();
+  const auto candidate_export_depth = this->get_parameter(
+    "tag_ch2_candidate_export_qos_depth").as_int();
+  candidate_export_qos_depth_ = candidate_export_depth > 0 ?
+    static_cast<std::size_t>(candidate_export_depth) : 1U;
+  if (candidate_export_enabled_ && candidate_export_topic_.empty()) {
+    throw std::invalid_argument(
+            "tag_ch2_candidate_export_topic must not be empty when export is enabled");
+  }
+  params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
+  params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
+    make_candidate_export_session_id() : "DISABLED";
   completion_event_config_.enabled = this->get_parameter("completion_event_enabled").as_bool();
   completion_event_config_.topic = this->get_parameter("completion_event_topic").as_string();
   if (completion_event_config_.enabled && completion_event_config_.topic.empty()) {
@@ -285,6 +319,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   optimized_map_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
     params_.optimized_map_topic,
     10);
+  if (candidate_export_enabled_) {
+    auto export_qos = rclcpp::QoS(rclcpp::KeepLast(candidate_export_qos_depth_));
+    export_qos.reliable();
+    export_qos.durability_volatile();
+    candidate_export_pub_ = this->create_publisher<msg::TagCh2FrontierBatch>(
+      candidate_export_topic_, export_qos);
+  }
   if (control_service_enabled_) {
     control_service_ = this->create_service<srv::ControlExploration>(
       "control_exploration",
@@ -305,6 +346,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   FrontierExplorerCoreCallbacks callbacks;
   callbacks.now_ns = [this]() {return this->get_clock()->now().nanoseconds();};
   callbacks.get_current_pose = [this]() {return this->getCurrentPose();};
+  callbacks.get_current_pose_metadata = [this]() {return last_robot_pose_metadata_;};
   callbacks.wait_for_action_server = [this](double timeout_sec) {
       // Core uses a bounded wait to avoid hard-blocking in dispatch path.
       return navigate_to_pose_client_->wait_for_action_server(
@@ -322,6 +364,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     };
   callbacks.publish_optimized_map = [this](const nav_msgs::msg::OccupancyGrid & map_msg) {
       this->publishOptimizedMap(map_msg);
+    };
+  callbacks.publish_candidate_batch = [this](
+    const FrontierDecisionBatchObservation & observation) {
+      this->publishCandidateBatch(observation);
     };
   callbacks.on_exploration_complete = [this]() {
       this->publishCompletionEvent();
@@ -427,6 +473,16 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       params_.frontier_suppression_startup_grace_period_s,
       params_.frontier_suppression_max_attempt_records,
       params_.frontier_suppression_max_regions);
+  }
+  if (candidate_export_enabled_) {
+    RCLCPP_INFO(
+      this->get_logger(),
+      "TAG_CH2 candidate export enabled: topic='%s', QoS=reliable/volatile/depth=%zu, "
+      "session='%s', source_revision='%s'",
+      candidate_export_pub_->get_topic_name(),
+      candidate_export_qos_depth_,
+      params_.tag_ch2_candidate_export_session_id.c_str(),
+      FRONTIER_EXPLORATION_SOURCE_REVISION);
   }
 }
 
@@ -1179,6 +1235,12 @@ std::optional<geometry_msgs::msg::Pose> FrontierExplorerNode::getCurrentPose()
     pose.position.y = transform.transform.translation.y;
     pose.position.z = transform.transform.translation.z;
     pose.orientation = transform.transform.rotation;
+    last_robot_pose_metadata_ = FrontierRobotPoseMetadata{
+      transform.header.frame_id,
+      static_cast<std::int64_t>(transform.header.stamp.sec) * 1000000000LL +
+      transform.header.stamp.nanosec,
+      "tf2 latest available transform " + params_.global_frame + "<-" +
+      params_.robot_base_frame};
     return pose;
   } catch (const tf2::TransformException & exc) {
     const int64_t now_ns = this->get_clock()->now().nanoseconds();
@@ -1253,6 +1315,16 @@ void FrontierExplorerNode::publishOptimizedMap(const nav_msgs::msg::OccupancyGri
     return;
   }
   optimized_map_pub_->publish(map_msg);
+}
+
+void FrontierExplorerNode::publishCandidateBatch(
+  const FrontierDecisionBatchObservation & observation)
+{
+  if (!candidate_export_enabled_ || !candidate_export_pub_) {
+    return;
+  }
+  candidate_export_pub_->publish(to_ros_message(
+      observation, FRONTIER_EXPLORATION_SOURCE_REVISION));
 }
 
 bool FrontierExplorerNode::frontierMapOptimizationEnabled() const

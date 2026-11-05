@@ -174,21 +174,36 @@ void FrontierSuppression::prune_expired(int64_t now_ns)
   }
 }
 
-FrontierSequence FrontierSuppression::filter_frontiers(const FrontierSequence & frontiers) const
+FrontierSequence FrontierSuppression::filter_frontiers(
+  const FrontierSequence & frontiers,
+  std::vector<std::size_t> * retained_source_indices) const
 {
+  if (retained_source_indices) {
+    retained_source_indices->clear();
+    retained_source_indices->reserve(frontiers.size());
+  }
   if (state_.regions.empty()) {
     // Fast path avoids extra per-frontier checks when no regions are active.
+    if (retained_source_indices) {
+      for (std::size_t index = 0U; index < frontiers.size(); ++index) {
+        retained_source_indices->push_back(index);
+      }
+    }
     return frontiers;
   }
 
   FrontierSequence filtered;
   filtered.reserve(frontiers.size());
-  for (const auto & frontier : frontiers) {
+  for (std::size_t index = 0U; index < frontiers.size(); ++index) {
+    const auto & frontier = frontiers[index];
     // Suppression operates on the actual selected goal point, not on the centroid.
     // This matters because the planner is asked to navigate to the frontier goal point, and
     // that specific point is what has demonstrated repeated failure.
     if (!point_in_any_region(frontier_position(frontier))) {
       filtered.push_back(frontier);
+      if (retained_source_indices) {
+        retained_source_indices->push_back(index);
+      }
     }
   }
   return filtered;

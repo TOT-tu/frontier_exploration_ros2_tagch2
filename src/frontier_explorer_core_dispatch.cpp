@@ -83,7 +83,15 @@ void FrontierExplorerCore::try_send_next_goal()
   }
 
   const FrontierSequence & frontiers = snapshot.frontiers;
-  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(frontiers);
+  SuppressionFilterMetadata normal_suppression_metadata;
+  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
+    frontiers, &normal_suppression_metadata);
+  observe_candidate_batch(
+    FrontierDecisionExportEvent::NORMAL_SELECTION,
+    snapshot,
+    filtered_frontiers,
+    *current_pose,
+    normal_suppression_metadata);
   bool escape_mode_active = false;
   if (filtered_frontiers.empty() && !frontiers.empty()) {
     no_frontiers_reported = false;
@@ -106,7 +114,15 @@ void FrontierExplorerCore::try_send_next_goal()
       return;
     }
 
-    FrontierSequence escape_filtered_frontiers = filter_frontiers_for_suppression(escape_snapshot.frontiers);
+    SuppressionFilterMetadata escape_suppression_metadata;
+    FrontierSequence escape_filtered_frontiers = filter_frontiers_for_suppression(
+      escape_snapshot.frontiers, &escape_suppression_metadata);
+    observe_candidate_batch(
+      FrontierDecisionExportEvent::ESCAPE_SELECTION,
+      escape_snapshot,
+      escape_filtered_frontiers,
+      *current_pose,
+      escape_suppression_metadata);
     if (escape_filtered_frontiers.empty() && !escape_snapshot.frontiers.empty()) {
       no_frontiers_reported = false;
       no_reachable_frontier_reported = false;
@@ -577,7 +593,15 @@ if (!active_goal_cost_status.has_value()) {
   }
 
   const FrontierSequence & frontiers = snapshot.frontiers;
-  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(frontiers);
+  SuppressionFilterMetadata suppression_metadata;
+  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
+    frontiers, &suppression_metadata);
+  observe_candidate_batch(
+    FrontierDecisionExportEvent::PREEMPTION_RESELECTION,
+    snapshot,
+    filtered_frontiers,
+    *current_pose,
+    suppression_metadata);
   if (filtered_frontiers.empty() && !frontiers.empty()) {
     reset_replacement_candidate_tracking();
     publish_frontier_markers(filtered_frontiers);

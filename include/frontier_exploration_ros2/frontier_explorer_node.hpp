@@ -34,6 +34,7 @@ limitations under the License.
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "frontier_exploration_ros2/srv/control_exploration.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_frontier_batch.hpp"
 #include "frontier_exploration_ros2/qos_utils.hpp"
 #include "frontier_exploration_ros2/frontier_explorer_core.hpp"
 
@@ -64,6 +65,7 @@ private:
   void publishFrontierMarkers(const FrontierSequence & frontiers);
   void publishSelectedFrontierPose(const geometry_msgs::msg::PoseStamped & pose);
   void publishOptimizedMap(const nav_msgs::msg::OccupancyGrid & map_msg);
+  void publishCandidateBatch(const FrontierDecisionBatchObservation & observation);
   bool frontierMapOptimizationEnabled() const;
   bool debugOutputsEnabled() const;
   void ensureMapProcessingTimer();
@@ -141,6 +143,10 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr frontier_marker_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr selected_frontier_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr optimized_map_pub_;
+  rclcpp::Publisher<msg::TagCh2FrontierBatch>::SharedPtr candidate_export_pub_;
+  bool candidate_export_enabled_{false};
+  std::string candidate_export_topic_{"explore/tag_ch2/frontier_batch"};
+  std::size_t candidate_export_qos_depth_{10U};
 
   // Subscriptions and timers.
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
@@ -177,6 +183,7 @@ private:
 
   // TF warning throttling state to avoid log spam.
   std::optional<int64_t> last_tf_warning_time_ns_;
+  std::optional<FrontierRobotPoseMetadata> last_robot_pose_metadata_;
   double tf_warning_throttle_seconds_{5.0};
 };
 

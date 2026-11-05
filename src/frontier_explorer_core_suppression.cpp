@@ -62,18 +62,39 @@ FrontierSuppression * FrontierExplorerCore::ensure_frontier_suppression()
 }
 
 FrontierSequence FrontierExplorerCore::filter_frontiers_for_suppression(
-  const FrontierSequence & frontiers)
+  const FrontierSequence & frontiers,
+  SuppressionFilterMetadata * metadata)
 {
   const int64_t now_ns = callbacks.now_ns();
-  if (!suppression_runtime_active(now_ns)) {
+  const bool runtime_active = suppression_runtime_active(now_ns);
+  if (metadata) {
+    metadata->evaluated_at_ns = now_ns;
+    metadata->runtime_active = runtime_active;
+    metadata->retained_source_indices.clear();
+  }
+  if (!runtime_active) {
+    if (metadata) {
+      metadata->retained_source_indices.reserve(frontiers.size());
+      for (std::size_t index = 0U; index < frontiers.size(); ++index) {
+        metadata->retained_source_indices.push_back(index);
+      }
+    }
     return frontiers;
   }
   FrontierSuppression * suppression = ensure_frontier_suppression();
   if (!suppression) {
+    if (metadata) {
+      metadata->retained_source_indices.reserve(frontiers.size());
+      for (std::size_t index = 0U; index < frontiers.size(); ++index) {
+        metadata->retained_source_indices.push_back(index);
+      }
+    }
     return frontiers;
   }
   suppression->prune_expired(now_ns);
-  return suppression->filter_frontiers(frontiers);
+  return suppression->filter_frontiers(
+    frontiers,
+    metadata ? &metadata->retained_source_indices : nullptr);
 }
 
 void FrontierExplorerCore::record_failed_frontier_attempt(
@@ -206,7 +227,15 @@ void FrontierExplorerCore::consider_cancel_suppressed_return_to_start()
     return;
   }
 
-  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(snapshot.frontiers);
+  SuppressionFilterMetadata suppression_metadata;
+  FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
+    snapshot.frontiers, &suppression_metadata);
+  observe_candidate_batch(
+    FrontierDecisionExportEvent::SUPPRESSION_CLEARED_RESELECTION,
+    snapshot,
+    filtered_frontiers,
+    *current_pose,
+    suppression_metadata);
   if (filtered_frontiers.empty()) {
     publish_frontier_markers(filtered_frontiers);
     return;
