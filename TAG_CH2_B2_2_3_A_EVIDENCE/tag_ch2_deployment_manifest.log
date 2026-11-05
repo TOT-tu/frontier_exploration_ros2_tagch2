@@ -1,0 +1,33 @@
+=== FINAL DEPLOYMENT VALIDATION ===
+2026-11-05T14:27:43,935400741+00:00
+CONTAINER_ID=f48ec02cc610
+SOURCE_HEAD=9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f
+PACKAGE_PREFIX=/tmp/tag_ch2_dev_ws/install/frontier_exploration_ros2
+PID=2459
+PROCESS_BINARY=/tmp/tag_ch2_dev_ws/install/frontier_exploration_ros2/lib/frontier_exploration_ros2/frontier_explorer
+a5b5d6b3ee078ada5b1dce4fff020da3bdbf38cf2775ceb1cb2ee5c04a7e4d8c  /proc/2459/exe
+EMBEDDED_REVISION=9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f
+NODE_COUNT=1
+Boolean value is: False
+Boolean value is: True
+frontier_exploration_ros2/msg/TagCh2FrontierBatch
+Type: frontier_exploration_ros2/msg/TagCh2FrontierBatch
+
+Publisher count: 1
+
+Node name: frontier_explorer
+Node namespace: /
+Topic type: frontier_exploration_ros2/msg/TagCh2FrontierBatch
+Topic type hash: RIHS01_d62ef27e0e3ff029d4691c5de616952f1fdebec09465f5a1789163d1ceec826c
+Endpoint type: PUBLISHER
+GID: 01.0f.70.b7.9b.09.90.e6.00.00.00.00.00.00.28.03
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): UNKNOWN
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 0

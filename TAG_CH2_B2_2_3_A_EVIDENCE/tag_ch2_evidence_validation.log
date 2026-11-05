@@ -1,0 +1,11 @@
+validation=PASS
+schema_versions=[2]
+batches=2
+candidate_rows=27
+candidate_counts=[15, 12]
+source_indices_dense=True
+pre_suppression_indices_valid=True
+source_revisions=['9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f']
+sessions=['frontier-explorer-1793888777801932401-1']
+all_from_main_post_suppression=True
+parameter_fingerprints=[2957709570153887629]

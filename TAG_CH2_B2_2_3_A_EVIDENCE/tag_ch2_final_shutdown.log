@@ -1,0 +1,8 @@
+2026-11-05T14:26:59,711411178+00:00
+Waiting for control service discovery on 'control_exploration'...
+Scheduled exploration stop [state=stop scheduled, accepted=true, scheduled=true]
+Waiting for control service discovery on 'control_exploration'...
+Cannot schedule a stop while exploration is idle [state=idle, accepted=false, scheduled=false]
+[ros2run]: Process exited with failure 1
+NODE_COUNT=1
+CMD_VEL_PROBE

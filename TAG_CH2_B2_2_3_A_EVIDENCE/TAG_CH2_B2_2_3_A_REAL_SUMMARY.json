@@ -1,0 +1,88 @@
+{
+  "all_from_main_post_suppression": true,
+  "batches": [
+    {
+      "batch_id": 1,
+      "candidate_count": 15,
+      "candidates_after_suppression": 15,
+      "candidates_before_suppression": 15,
+      "costmap_generation": 2,
+      "decision_map_generation": 1,
+      "event": "NORMAL_SELECTION",
+      "generated_at_ns": 241960000000,
+      "local_costmap_generation": 6,
+      "map_generation": 7,
+      "outcome": "CANDIDATES_AVAILABLE",
+      "parameter_fingerprint_fnv1a64": 2957709570153887629,
+      "parameter_schema_version": 1,
+      "robot_map_cell": [
+        85,
+        183
+      ],
+      "robot_pose": [
+        -2.0946168369328477,
+        7.879119106318873,
+        0.9346662619469897,
+        0.3555263404841355
+      ],
+      "robot_pose_source": "tf2 latest available transform map<-base_footprint",
+      "robot_pose_stamp_ns": 241640000000,
+      "schema_version": 2,
+      "search_min_goal_distance": 0.8,
+      "session_id": "frontier-explorer-1793888777801932401-1",
+      "source_kind": "MAIN_FRONTIER_EXPLORER_POST_SUPPRESSION",
+      "source_revision": "9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f",
+      "suppression_enabled": false,
+      "suppression_filter_executed": true,
+      "suppression_runtime_active": false
+    },
+    {
+      "batch_id": 2,
+      "candidate_count": 12,
+      "candidates_after_suppression": 12,
+      "candidates_before_suppression": 12,
+      "costmap_generation": 3,
+      "decision_map_generation": 2,
+      "event": "NORMAL_SELECTION",
+      "generated_at_ns": 244910000000,
+      "local_costmap_generation": 7,
+      "map_generation": 17,
+      "outcome": "CANDIDATES_AVAILABLE",
+      "parameter_fingerprint_fnv1a64": 2957709570153887629,
+      "parameter_schema_version": 1,
+      "robot_map_cell": [
+        76,
+        204
+      ],
+      "robot_pose": [
+        -2.5341268723749093,
+        8.939186652373325,
+        0.6573688979714434,
+        0.7535689298131989
+      ],
+      "robot_pose_source": "tf2 latest available transform map<-base_footprint",
+      "robot_pose_stamp_ns": 244680000000,
+      "schema_version": 2,
+      "search_min_goal_distance": 0.8,
+      "session_id": "frontier-explorer-1793888777801932401-1",
+      "source_kind": "MAIN_FRONTIER_EXPLORER_POST_SUPPRESSION",
+      "source_revision": "9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f",
+      "suppression_enabled": false,
+      "suppression_filter_executed": true,
+      "suppression_runtime_active": false
+    }
+  ],
+  "candidate_rows": 27,
+  "evidence": "REAL_ROS_VERIFIED",
+  "passed": true,
+  "reason": "batch limit reached",
+  "recorded_batches": 2,
+  "requested_batches": 2,
+  "sessions": [
+    "frontier-explorer-1793888777801932401-1"
+  ],
+  "source_revisions": [
+    "9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f"
+  ],
+  "topic": "/explore/tag_ch2/frontier_batch"
+}

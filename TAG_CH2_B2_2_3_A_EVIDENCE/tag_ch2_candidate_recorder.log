@@ -1,0 +1,4 @@
+[INFO] [1793888793.497227936] [tag_ch2_candidate_export_recorder]: passive candidate recorder ready on '/explore/tag_ch2/frontier_batch', batch_limit=2
+[INFO] [1793888808.012301448] [tag_ch2_candidate_export_recorder]: recorded batch=1 event=NORMAL_SELECTION outcome=CANDIDATES_AVAILABLE candidates=15
+[INFO] [1793888810.955889642] [tag_ch2_candidate_export_recorder]: recorded batch=2 event=NORMAL_SELECTION outcome=CANDIDATES_AVAILABLE candidates=12
+[INFO] [1793888810.958432213] [tag_ch2_candidate_export_recorder]: recorder completed: passed=True, reason=batch limit reached

@@ -1,0 +1,24 @@
+[WARN] [1793888777.801699147] [frontier_explorer]: control_service_enabled=false is ignored when autostart=false; control service remains enabled
+[INFO] [1793888777.844139015] [frontier_explorer]: Control service ready: '/control_exploration'
+[INFO] [1793888777.844861269] [frontier_explorer]: Frontier explorer initialized with autostart=false, control_service_enabled=true, map '/map', global costmap '/global_costmap/costmap', local costmap '/local_costmap/costmap', frontier action 'navigate_to_pose'
+[INFO] [1793888777.844899109] [frontier_explorer]: Decision-map config: optimization=true, sigma_s=2.00, sigma_r=30.00, dilation_radius=1, occ_threshold=65, min_frontier_size_cells=5, frontier_candidate_min_goal_distance_m=0.80, debug_outputs=disabled
+[INFO] [1793888777.844918916] [frontier_explorer]: MRTSP config: solver='dp', dp_candidate_limit=12, dp_planning_horizon=8, sensor_effective_range_m=1.50, weight_distance_wd=1.00, weight_gain_ws=1.00, max_linear_speed_vmax=0.50, max_angular_speed_wmax=1.00
+[INFO] [1793888777.844931289] [frontier_explorer]: Using post-goal settle config: enabled=false, post_goal_min_settle=1.50s, map_processing_rate_hz=1.00, all_frontiers_suppressed_behavior=return_to_start
+[INFO] [1793888777.844944063] [frontier_explorer]: QoS config: map=[durability=transient_local,reliability=reliable,depth=1], costmap=[durability=volatile,reliability=reliable,depth=10], local_costmap=[durability=volatile,reliability=reliable,depth=10 (inherit reliability) (inherit depth)]
+[INFO] [1793888777.844954873] [frontier_explorer]: Completion event enabled: topic='exploration_complete'
+[INFO] [1793888777.844963529] [frontier_explorer]: Explorer is in cold idle. Send a start request via the '/control_exploration' service or use 'frontier_exploration_ctl start' or 'ros2 run frontier_exploration_ros2 frontier_exploration_ctl start'.
+[INFO] [1793888777.844978847] [frontier_explorer]: TAG_CH2 candidate export enabled: topic='/explore/tag_ch2/frontier_batch', QoS=reliable/volatile/depth=10, session='frontier-explorer-1793888777801932401-1', source_revision='9e0f97e59d7f6430b7b4f6de70ec4df13d8a746f'
+[WARN] [1793888806.714498277] [frontier_explorer]: Startup /map timing samples were unstable; using configured map_processing_rate_hz=1.00 Hz
+[INFO] [1793888807.715176879] [frontier_explorer]: Recorded exploration start pose: (-2.09, 7.88)
+[INFO] [1793888808.129202744] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(-1.45, 9.91), dispatch=(-1.48, 9.94), size=23
+[INFO] [1793888808.130271192] [frontier_explorer]: Frontier goal accepted
+[INFO] [1793888811.091895703] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(-0.76, 9.60), dispatch=(-0.78, 9.69), size=39
+[INFO] [1793888811.092882690] [frontier_explorer]: Frontier goal accepted
+[INFO] [1793888813.995635150] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(-1.15, 12.31), dispatch=(-0.98, 12.39), size=50
+[INFO] [1793888813.996222734] [frontier_explorer]: Frontier goal accepted
+[INFO] [1793888816.977512134] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(-1.19, 12.31), dispatch=(-1.33, 12.34), size=44
+[INFO] [1793888816.977946169] [frontier_explorer]: Frontier goal accepted
+[INFO] [1793888820.223640730] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(4.26, 12.13), dispatch=(4.21, 12.14), size=97
+[INFO] [1793888820.225029431] [frontier_explorer]: Frontier goal accepted
+[INFO] [1793888823.065783396] [frontier_explorer]: Sending frontier goal (mrtsp): frontier reference=(5.98, 11.43), dispatch=(5.96, 11.49), size=136
+[INFO] [1793888823.066543207] [frontier_explorer]: Frontier goal accepted

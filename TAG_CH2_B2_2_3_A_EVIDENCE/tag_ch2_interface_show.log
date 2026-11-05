@@ -1,0 +1,121 @@
+uint8 EVENT_NORMAL_SELECTION=1
+uint8 EVENT_ESCAPE_SELECTION=2
+uint8 EVENT_PREEMPTION_RESELECTION=3
+uint8 EVENT_SUPPRESSION_CLEARED_RESELECTION=4
+
+uint8 OUTCOME_CANDIDATES_AVAILABLE=1
+uint8 OUTCOME_NO_CANDIDATES=2
+uint8 OUTCOME_ALL_SUPPRESSED=3
+
+std_msgs/Header header
+	builtin_interfaces/Time stamp
+		int32 sec
+		uint32 nanosec
+	string frame_id
+uint32 schema_version
+string source_revision
+string source_kind
+string session_id
+uint64 batch_id
+uint8 event_type
+uint8 outcome
+bool suppression_filter_executed
+bool suppression_enabled
+bool suppression_runtime_active
+uint32 candidates_before_suppression
+uint32 candidates_after_suppression
+int64 map_generation
+int64 decision_map_generation
+int64 costmap_generation
+int64 local_costmap_generation
+int32 robot_map_cell_x
+int32 robot_map_cell_y
+float64 search_min_goal_distance
+geometry_msgs/Pose robot_pose
+	Point position
+		float64 x
+		float64 y
+		float64 z
+	Quaternion orientation
+		float64 x 0
+		float64 y 0
+		float64 z 0
+		float64 w 1
+builtin_interfaces/Time robot_pose_stamp
+	int32 sec
+	uint32 nanosec
+string robot_pose_source
+frontier_exploration_ros2/TagCh2FrontierExportParameters parameters
+	uint32 schema_version
+	bool frontier_map_optimization_enabled
+	float64 sigma_s
+	float64 sigma_r
+	int32 dilation_kernel_radius_cells
+	int32 occ_threshold
+	int32 min_frontier_size_cells
+	float64 frontier_candidate_min_goal_distance_m
+	float64 frontier_selection_min_distance
+	float64 frontier_visit_tolerance
+	bool escape_enabled
+	float64 sensor_effective_range_m
+	float64 weight_distance_wd
+	float64 weight_gain_ws
+	float64 max_linear_speed_vmax
+	float64 max_angular_speed_wmax
+	string mrtsp_solver
+	uint32 dp_solver_candidate_limit
+	uint32 dp_planning_horizon
+	bool frontier_suppression_enabled
+	int32 frontier_suppression_attempt_threshold
+	float64 frontier_suppression_base_size_m
+	float64 frontier_suppression_expansion_size_m
+	float64 frontier_suppression_timeout_s
+	float64 frontier_suppression_no_progress_timeout_s
+	float64 frontier_suppression_progress_epsilon_m
+	float64 frontier_suppression_startup_grace_period_s
+	int32 frontier_suppression_max_attempt_records
+	int32 frontier_suppression_max_regions
+	bool goal_preemption_enabled
+	bool goal_skip_on_blocked_goal
+	float64 goal_preemption_min_interval_s
+	float64 goal_preemption_lidar_range_m
+	float64 goal_preemption_lidar_fov_deg
+	float64 goal_preemption_lidar_ray_step_deg
+	float64 goal_preemption_complete_if_within_m
+	float64 goal_preemption_lidar_min_reveal_length_m
+	float64 goal_preemption_lidar_yaw_offset_deg
+	string global_frame
+	string robot_base_frame
+	uint64 fingerprint_fnv1a64
+frontier_exploration_ros2/TagCh2FrontierCandidate[] candidates
+	uint32 source_index
+	uint32 pre_suppression_source_index
+	geometry_msgs/Point centroid
+		float64 x
+		float64 y
+		float64 z
+	geometry_msgs/Point center_point
+		float64 x
+		float64 y
+		float64 z
+	int32 center_cell_x
+	int32 center_cell_y
+	geometry_msgs/Point start_world_point
+		float64 x
+		float64 y
+		float64 z
+	int32 start_cell_x
+	int32 start_cell_y
+	bool has_goal_point
+	geometry_msgs/Point goal_point
+		float64 x
+		float64 y
+		float64 z
+	int32 size
+	bool has_visible_reveal_bounds
+	int32 visible_min_x
+	int32 visible_min_y
+	int32 visible_max_x
+	int32 visible_max_y
+	bool has_robot_center_distance_m
+	float64 robot_center_distance_m

@@ -1,0 +1,25 @@
+Internal ctest changing into directory: /tmp/tag_ch2_dev_ws/build_asan/frontier_exploration_ros2
+Test project /tmp/tag_ch2_dev_ws/build_asan/frontier_exploration_ros2
+    Start 1: test_frontier_snapshot_and_search
+1/8 Test #1: test_frontier_snapshot_and_search ...   Passed    0.20 sec
+    Start 2: test_preemption_flow
+2/8 Test #2: test_preemption_flow ................   Passed    0.18 sec
+    Start 3: test_qos_utils
+3/8 Test #3: test_qos_utils ......................   Passed    0.17 sec
+    Start 4: test_frontier_suppression
+4/8 Test #4: test_frontier_suppression ...........   Passed    0.14 sec
+    Start 5: test_decision_map_and_mrtsp
+5/8 Test #5: test_decision_map_and_mrtsp .........   Passed    1.05 sec
+    Start 6: test_mrtsp_solver
+6/8 Test #6: test_mrtsp_solver ...................   Passed    0.13 sec
+    Start 7: test_control_service_and_idle
+7/8 Test #7: test_control_service_and_idle .......   Passed    1.32 sec
+    Start 8: test_candidate_export
+8/8 Test #8: test_candidate_export ...............   Passed    0.39 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Label Time Summary:
+gtest    =   3.57 sec*proc (8 tests)
+
+Total Test time (real) =   3.58 sec
