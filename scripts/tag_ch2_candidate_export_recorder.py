@@ -67,6 +67,7 @@ class CandidateExportRecorder(Node):
         event = EVENT_NAMES.get(message.event_type, f"UNKNOWN_{message.event_type}")
         outcome = OUTCOME_NAMES.get(message.outcome, f"UNKNOWN_{message.outcome}")
         batch = {
+            "schema_version": int(message.schema_version),
             "source_revision": message.source_revision,
             "source_kind": message.source_kind,
             "session_id": message.session_id,
