@@ -1,4 +1,5 @@
 uint32 source_index
+uint32 pre_suppression_source_index
 geometry_msgs/Point centroid
 geometry_msgs/Point center_point
 int32 center_cell_x

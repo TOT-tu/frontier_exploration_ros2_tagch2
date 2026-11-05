@@ -140,6 +140,8 @@ msg::TagCh2FrontierBatch to_ros_message(
   for (const auto & source : observation.candidates) {
     msg::TagCh2FrontierCandidate candidate;
     candidate.source_index = static_cast<std::uint32_t>(source.source_index);
+    candidate.pre_suppression_source_index = static_cast<std::uint32_t>(
+      source.pre_suppression_source_index);
     candidate.centroid = point(source.candidate.centroid);
     candidate.center_point = point(source.candidate.center_point);
     candidate.center_cell_x = source.candidate.center_cell.first;

@@ -210,6 +210,8 @@ TEST(CandidateExportTests, NormalBatchPreservesFieldsVersionsPoseAndParameters)
   ASSERT_EQ(batch.candidates.size(), 2U);
   EXPECT_EQ(batch.candidates[0].source_index, 0U);
   EXPECT_EQ(batch.candidates[1].source_index, 1U);
+  EXPECT_EQ(batch.candidates[0].pre_suppression_source_index, 0U);
+  EXPECT_EQ(batch.candidates[1].pre_suppression_source_index, 1U);
   EXPECT_EQ(batch.candidates[0].candidate.goal_point, first.goal_point);
   EXPECT_FALSE(batch.candidates[1].candidate.goal_point.has_value());
   EXPECT_EQ(batch.candidates[0].candidate.visible_reveal_bounds->max_x, 3);
@@ -297,6 +299,25 @@ TEST(CandidateExportTests, SuppressionReportsDisabledAndActiveFilteredStates)
   ASSERT_EQ(retained_indices.size(), 1U);
   EXPECT_EQ(retained_indices[0], 1U);
   EXPECT_DOUBLE_EQ(retained[0].center_point.first, 8.0);
+
+  RunResult partially_filtered;
+  auto partial_core = make_core(
+    parameters, partially_filtered,
+    [](double) {
+      return FrontierSearchResult{
+        {candidate(4.0, 4.0), candidate(8.0, 8.0)}, {1, 1}};
+    });
+  partial_core->try_send_next_goal();
+  ASSERT_EQ(partially_filtered.dispatches.size(), 1U);
+  partial_core->goal_response_callback(
+    partial_core->current_dispatch_id, nullptr, false, "rejected");
+  partial_core->try_send_next_goal();
+  ASSERT_EQ(partially_filtered.observations.size(), 2U);
+  const auto & partial = partially_filtered.observations.back();
+  ASSERT_EQ(partial.candidates.size(), 1U);
+  EXPECT_EQ(partial.candidates[0].source_index, 0U);
+  EXPECT_EQ(partial.candidates[0].pre_suppression_source_index, 1U);
+  EXPECT_DOUBLE_EQ(partial.candidates[0].candidate.center_point.first, 8.0);
 }
 
 TEST(CandidateExportTests, ReselectionEntrypointsUseTheirCurrentCandidateSets)
@@ -399,6 +420,10 @@ TEST(CandidateExportTests, DuplicateSourceIndicesAndRosSerializationPreserveOpti
   ASSERT_EQ(duplicate_result.observations[0].candidates.size(), 2U);
   EXPECT_EQ(duplicate_result.observations[0].candidates[0].source_index, 0U);
   EXPECT_EQ(duplicate_result.observations[0].candidates[1].source_index, 1U);
+  EXPECT_EQ(
+    duplicate_result.observations[0].candidates[0].pre_suppression_source_index, 0U);
+  EXPECT_EQ(
+    duplicate_result.observations[0].candidates[1].pre_suppression_source_index, 1U);
 
   FrontierDecisionBatchObservation observation;
   observation.session_id = "serialization-session";
@@ -414,8 +439,8 @@ TEST(CandidateExportTests, DuplicateSourceIndicesAndRosSerializationPreserveOpti
   observation.parameters.fingerprint_fnv1a64 =
     candidate_export_parameter_fingerprint(observation.parameters);
   observation.candidates = {
-    {0U, candidate(3.0, 3.0, 4, true)},
-    {1U, candidate(6.0, 6.0, 5, false)}};
+    {0U, 2U, candidate(3.0, 3.0, 4, true)},
+    {1U, 4U, candidate(6.0, 6.0, 5, false)}};
 
   const auto message = to_ros_message(observation, "0123456789abcdef");
   EXPECT_EQ(message.header.stamp.sec, 0);
@@ -435,6 +460,8 @@ TEST(CandidateExportTests, DuplicateSourceIndicesAndRosSerializationPreserveOpti
   ASSERT_EQ(restored.candidates.size(), 2U);
   EXPECT_EQ(restored.candidates[0].source_index, 0U);
   EXPECT_EQ(restored.candidates[1].source_index, 1U);
+  EXPECT_EQ(restored.candidates[0].pre_suppression_source_index, 2U);
+  EXPECT_EQ(restored.candidates[1].pre_suppression_source_index, 4U);
   EXPECT_FALSE(restored.candidates[1].has_goal_point);
   EXPECT_EQ(restored.parameters.fingerprint_fnv1a64,
     observation.parameters.fingerprint_fnv1a64);
@@ -456,6 +483,7 @@ TEST(CandidateExportTests, LargeBatchRemainsSerializable)
   observation.candidates.reserve(candidate_count);
   for (std::size_t index = 0U; index < candidate_count; ++index) {
     observation.candidates.push_back({
+      index,
       index,
       candidate(
         static_cast<double>(index % 20U),

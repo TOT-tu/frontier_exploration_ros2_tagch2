@@ -109,6 +109,9 @@ class CandidateExportRecorder(Node):
                     "robot_pose": f"{message.robot_pose.position.x}:{message.robot_pose.position.y}:"
                     f"{message.robot_pose.orientation.z}:{message.robot_pose.orientation.w}",
                     "source_index": int(candidate.source_index),
+                    "pre_suppression_source_index": int(
+                        candidate.pre_suppression_source_index
+                    ),
                     "centroid_x": candidate.centroid.x,
                     "centroid_y": candidate.centroid.y,
                     "center_x": candidate.center_point.x,

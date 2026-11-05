@@ -29,7 +29,7 @@ limitations under the License.
 namespace frontier_exploration_ros2
 {
 
-constexpr std::uint32_t kTagCh2FrontierExportSchemaVersion = 1U;
+constexpr std::uint32_t kTagCh2FrontierExportSchemaVersion = 2U;
 constexpr std::uint32_t kTagCh2FrontierParameterSchemaVersion = 1U;
 
 enum class FrontierDecisionExportEvent : std::uint8_t
@@ -96,7 +96,10 @@ struct FrontierExportParameterSnapshot
 
 struct FrontierDecisionCandidateObservation
 {
+  // Dense identity within the exported post-suppression batch.
   std::size_t source_index{0U};
+  // Position in the pre-suppression FrontierSnapshot for auditability.
+  std::size_t pre_suppression_source_index{0U};
   FrontierCandidate candidate;
 };
 

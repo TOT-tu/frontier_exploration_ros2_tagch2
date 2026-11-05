@@ -126,11 +126,13 @@ void FrontierExplorerCore::observe_candidate_batch(
     }
     observation.candidates.reserve(filtered_frontiers.size());
     for (std::size_t index = 0U; index < filtered_frontiers.size(); ++index) {
-      const std::size_t source_index = suppression_metadata.retained_source_indices[index];
-      if (source_index >= snapshot.frontiers.size()) {
+      const std::size_t pre_suppression_source_index =
+        suppression_metadata.retained_source_indices[index];
+      if (pre_suppression_source_index >= snapshot.frontiers.size()) {
         throw std::logic_error("suppression source index is outside the frontier snapshot");
       }
-      observation.candidates.push_back({source_index, filtered_frontiers[index]});
+      observation.candidates.push_back(
+        {index, pre_suppression_source_index, filtered_frontiers[index]});
     }
     callbacks.publish_candidate_batch(observation);
   } catch (const std::exception & error) {
