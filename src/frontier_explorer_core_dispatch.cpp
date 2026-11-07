@@ -414,6 +414,11 @@ double FrontierExplorerCore::frontier_snapshot_min_goal_distance_for_pose(
 
 void FrontierExplorerCore::consider_preempt_active_goal(const std::string & trigger_source)
 {
+  if (!exploration_enabled) {
+    // A queued map/preemption callback must not revive dispatch after an immediate Stop.
+    return;
+  }
+
   // Costmap-triggered calls only update blocked reason; map-triggered calls may reseat goals.
   const bool completion_distance_enabled = params.goal_preemption_complete_if_within_m > 0.0;
   const bool preemption_allowed = (
@@ -683,6 +688,11 @@ void FrontierExplorerCore::request_frontier_reselection(
   const std::string & reselection_reason,
   const std::string & goal_update_log_prefix)
 {
+  if (!exploration_enabled) {
+    // Stop clears replacement intent; late reselection work must not recreate it.
+    return;
+  }
+
   if (!goal_handle || frontier_sequence.empty()) {
     // Reselection is meaningful only with an active accepted goal and a non-empty replacement.
     return;
@@ -778,6 +788,10 @@ void FrontierExplorerCore::cancel_response_callback(
 bool FrontierExplorerCore::dispatch_pending_frontier_goal(
   const std::optional<geometry_msgs::msg::Pose> & current_pose)
 {
+  if (!exploration_enabled) {
+    return false;
+  }
+
   if (pending_frontier_sequence.empty()) {
     // Nothing queued by preemption/reselection logic.
     return false;
@@ -873,6 +887,11 @@ bool FrontierExplorerCore::send_pose_goal(
   const FrontierSequence & frontier_sequence,
   const std::string & description)
 {
+  if (!exploration_enabled) {
+    // Final lifecycle gate for any queued dispatch path that outlives Stop handling.
+    return false;
+  }
+
   if (!callbacks.wait_for_action_server(1.0)) {
     // Keep core non-blocking: schedule retry on future updates instead of waiting indefinitely.
     callbacks.log_info(

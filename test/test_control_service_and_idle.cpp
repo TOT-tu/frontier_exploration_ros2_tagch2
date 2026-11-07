@@ -16,6 +16,7 @@ limitations under the License.
 
 #include <gtest/gtest.h>
 
+#include <action_msgs/msg/goal_status.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 
@@ -24,6 +25,7 @@ limitations under the License.
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "frontier_exploration_ros2/frontier_explorer_node.hpp"
@@ -36,6 +38,30 @@ namespace
 {
 
 using ControlExploration = frontier_exploration_ros2::srv::ControlExploration;
+
+class FakeGoalHandle : public GoalHandleInterface
+{
+public:
+  void cancel_goal_async(
+    std::function<void(bool accepted, const std::string & error_message)> callback) override
+  {
+    cancel_calls += 1;
+    pending_callback = std::move(callback);
+  }
+
+  void resolve_cancel(bool accepted = true, const std::string & error_message = "")
+  {
+    if (pending_callback) {
+      pending_callback(accepted, error_message);
+      pending_callback = nullptr;
+    }
+  }
+
+  int cancel_calls{0};
+
+private:
+  std::function<void(bool accepted, const std::string & error_message)> pending_callback;
+};
 
 geometry_msgs::msg::Pose make_pose(double x = 0.0, double y = 0.0)
 {
@@ -147,6 +173,81 @@ TEST(ControlCoreSessionTests, StopAndStartSessionsPreserveOriginalStartPose)
   ASSERT_TRUE(core.start_pose.has_value());
   EXPECT_DOUBLE_EQ(core.start_pose->pose.position.x, persistent_start_pose.pose.position.x);
   EXPECT_DOUBLE_EQ(core.start_pose->pose.position.y, persistent_start_pose.pose.position.y);
+}
+
+TEST(ControlCoreSessionTests, ImmediateStopBlocksQueuedGoalCallbacksAndReselection)
+{
+  int dispatch_calls = 0;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{5'000'000'000};};
+  callbacks.get_current_pose = []() {
+      return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));
+    };
+  callbacks.wait_for_action_server = [](double) {return true;};
+  callbacks.dispatch_goal_request = [&dispatch_calls](const GoalDispatchRequest &) {
+      dispatch_calls += 1;
+    };
+
+  FrontierExplorerCore core(FrontierExplorerCoreParams{}, callbacks);
+  const auto active_frontier = make_frontier(2.0, 2.0, 10);
+  auto fake_handle = std::make_shared<FakeGoalHandle>();
+  core.current_dispatch_id = 1;
+  core.set_goal_state(GoalLifecycleState::ACTIVE);
+  core.active_goal_kind = "frontier";
+  core.active_goal_frontier = active_frontier;
+  core.active_goal_frontiers = {active_frontier};
+  core.goal_handle = fake_handle;
+
+  core.stop_exploration_session("immediate stop");
+  ASSERT_EQ(fake_handle->cancel_calls, 1);
+  EXPECT_FALSE(core.exploration_enabled);
+
+  // A rejected asynchronous cancel must not reopen goal dispatch after Stop.
+  fake_handle->resolve_cancel(false);
+  const FrontierSequence replacement{make_frontier(4.0, 4.0, 10)};
+  core.request_frontier_reselection(replacement, make_pose(1.0, 1.0), "mrtsp", "queued");
+  core.request_frontier_reselection(replacement, make_pose(1.0, 1.0), "mrtsp", "queued");
+  EXPECT_EQ(dispatch_calls, 0);
+
+  // A queued terminal callback from the stopped goal must not schedule another goal either.
+  core.get_result_callback(
+    core.current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_CANCELED,
+    0,
+    "");
+  EXPECT_EQ(dispatch_calls, 0);
+}
+
+TEST(ControlCoreSessionTests, GoalAcceptedAfterImmediateStopIsCanceledWithoutRedispatch)
+{
+  int dispatch_calls = 0;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{5'000'000'000};};
+  callbacks.dispatch_goal_request = [&dispatch_calls](const GoalDispatchRequest &) {
+      dispatch_calls += 1;
+    };
+
+  FrontierExplorerCore core(FrontierExplorerCoreParams{}, callbacks);
+  const auto active_frontier = make_frontier(2.0, 2.0, 10);
+  core.current_dispatch_id = 1;
+  core.set_goal_state(GoalLifecycleState::SENDING);
+  core.active_goal_kind = "frontier";
+  core.active_goal_frontier = active_frontier;
+  core.active_goal_frontiers = {active_frontier};
+
+  core.stop_exploration_session("immediate stop while goal response is queued");
+  auto late_handle = std::make_shared<FakeGoalHandle>();
+  core.goal_response_callback(core.current_dispatch_id, late_handle, true, "");
+  EXPECT_EQ(late_handle->cancel_calls, 1);
+
+  late_handle->resolve_cancel(true);
+  core.get_result_callback(
+    core.current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_CANCELED,
+    0,
+    "");
+  EXPECT_EQ(dispatch_calls, 0);
+  EXPECT_FALSE(core.exploration_enabled);
 }
 
 class FrontierControlNodeTests : public ::testing::Test
@@ -360,6 +461,45 @@ TEST_F(FrontierControlNodeTests, StopServiceReturnsNodeToColdIdle)
   EXPECT_EQ(response->state, ControlExploration::Request::STATE_IDLE);
 
   ASSERT_TRUE(wait_for_condition([this]() { return !node_->hasActiveExplorationSubscriptions(); }));
+}
+
+TEST_F(FrontierControlNodeTests, DelayedStopKeepsRunningUntilDeadline)
+{
+  create_node(true);
+  ASSERT_TRUE(wait_for_condition([this]() { return node_->hasActiveExplorationSubscriptions(); }));
+
+  const auto response = call_control_service(ControlExploration::Request::ACTION_STOP, 0.2);
+  ASSERT_NE(response, nullptr);
+  ASSERT_TRUE(response->accepted);
+  EXPECT_TRUE(response->scheduled);
+  EXPECT_EQ(response->state, ControlExploration::Request::STATE_STOP_SCHEDULED);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  executor_->spin_some();
+  EXPECT_TRUE(node_->hasActiveExplorationSubscriptions());
+  ASSERT_TRUE(wait_for_condition(
+    [this]() { return !node_->hasActiveExplorationSubscriptions(); },
+    std::chrono::milliseconds(1000)));
+}
+
+TEST_F(FrontierControlNodeTests, StartAfterCompletedImmediateStopRestartsExploration)
+{
+  create_node(true);
+  ASSERT_TRUE(wait_for_condition([this]() { return node_->hasActiveExplorationSubscriptions(); }));
+
+  const auto stop_response = call_control_service(ControlExploration::Request::ACTION_STOP);
+  ASSERT_NE(stop_response, nullptr);
+  ASSERT_TRUE(stop_response->accepted);
+  EXPECT_FALSE(stop_response->scheduled);
+  EXPECT_EQ(stop_response->state, ControlExploration::Request::STATE_IDLE);
+  ASSERT_TRUE(wait_for_condition([this]() { return !node_->hasActiveExplorationSubscriptions(); }));
+
+  const auto start_response = call_control_service(ControlExploration::Request::ACTION_START);
+  ASSERT_NE(start_response, nullptr);
+  ASSERT_TRUE(start_response->accepted);
+  EXPECT_FALSE(start_response->scheduled);
+  EXPECT_EQ(start_response->state, ControlExploration::Request::STATE_RUNNING);
+  EXPECT_TRUE(wait_for_condition([this]() { return node_->hasActiveExplorationSubscriptions(); }));
 }
 
 TEST_F(FrontierControlNodeTests, DelayedStopIsRejectedWhileColdIdle)
