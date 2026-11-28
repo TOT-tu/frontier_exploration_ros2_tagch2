@@ -7,7 +7,6 @@ from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _create_frontier_actions(context):
@@ -21,19 +20,25 @@ def _create_frontier_actions(context):
     map_qos_autodetect_on_startup = LaunchConfiguration("map_qos_autodetect_on_startup")
     map_qos_autodetect_timeout_s = LaunchConfiguration("map_qos_autodetect_timeout_s")
     costmap_qos_reliability = LaunchConfiguration("costmap_qos_reliability")
+    def as_bool(value: str) -> bool:
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return True
+        if lowered in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"invalid boolean launch value: {value!r}")
 
     frontier_overrides: dict[str, Any] = {
-        "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
+        "use_sim_time": as_bool(use_sim_time.perform(context)),
         "map_qos_durability": map_qos_durability,
         "map_qos_autodetect_on_startup": map_qos_autodetect_on_startup,
         "map_qos_autodetect_timeout_s": map_qos_autodetect_timeout_s,
         "costmap_qos_reliability": costmap_qos_reliability,
     }
     if autostart_value != "":
-        frontier_overrides["autostart"] = ParameterValue(autostart_value, value_type=bool)
+        frontier_overrides["autostart"] = as_bool(autostart_value)
     if control_service_enabled_value != "":
-        frontier_overrides["control_service_enabled"] = ParameterValue(
-            control_service_enabled_value, value_type=bool)
+        frontier_overrides["control_service_enabled"] = as_bool(control_service_enabled_value)
 
     frontier_node = Node(
         package="frontier_exploration_ros2",
