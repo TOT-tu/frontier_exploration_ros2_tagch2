@@ -166,6 +166,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
   this->declare_parameter<int>("tag_ch2_candidate_export_qos_depth", 10);
+  this->declare_parameter<int>("tag_ch2_max_decision_requests", 15);
+  this->declare_parameter<int>("tag_ch2_max_navigate_submissions", 10);
 
   // Read navigation/exploration behavior parameters first; QoS parsing is handled separately.
   params_.map_topic = this->get_parameter("map_topic").as_string();
@@ -179,6 +181,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   params_.optimized_map_topic = this->get_parameter("optimized_map_topic").as_string();
   params_.frontier_marker_scale = this->get_parameter("frontier_marker_scale").as_double();
   autostart_ = this->get_parameter("autostart").as_bool();
+  tag_ch2_max_decision_requests_ = static_cast<std::size_t>(std::max<std::int64_t>(0, this->get_parameter("tag_ch2_max_decision_requests").as_int()));
+  tag_ch2_max_navigate_submissions_ = static_cast<std::size_t>(std::max<std::int64_t>(0, this->get_parameter("tag_ch2_max_navigate_submissions").as_int()));
   control_service_enabled_ = this->get_parameter("control_service_enabled").as_bool();
   if (!autostart_ && !control_service_enabled_) {
     control_service_enabled_ = true;
@@ -1356,6 +1360,11 @@ bool FrontierExplorerNode::requestTagCh2Decision(
   std::uint64_t decision_id, const geometry_msgs::msg::Pose & pose,
   const FrontierSequence & sequence)
 {
+  if (tag_ch2_decision_request_count_ >= tag_ch2_max_decision_requests_) {
+    RCLCPP_WARN(this->get_logger(), "TAG_CH2 decision request budget exhausted; stopping exploration");
+    if (core_) {core_->stop_exploration_session("TAG_CH2 decision budget exhausted");}
+    return false;
+  }
   if (!tag_ch2_decision_request_pub_ || !latest_tag_ch2_batch_ || sequence.empty()) {
     return false;
   }
@@ -1391,6 +1400,7 @@ bool FrontierExplorerNode::requestTagCh2Decision(
     request.source_indices.push_back(*matched);
   }
   tag_ch2_decision_request_pub_->publish(request);
+  ++tag_ch2_decision_request_count_;
   return true;
 }
 
@@ -1468,6 +1478,12 @@ bool FrontierExplorerNode::debugOutputsEnabled() const
 
 void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & request)
 {
+  if (navigate_submission_count_ >= tag_ch2_max_navigate_submissions_) {
+    RCLCPP_WARN(this->get_logger(), "NavigateToPose submission budget exhausted; stopping exploration");
+    if (core_) {core_->stop_exploration_session("NavigateToPose budget exhausted");}
+    return;
+  }
+  ++navigate_submission_count_;
   NavigateToPose::Goal goal_request;
   // Core provides fully prepared pose/action metadata in request.
   goal_request.pose = request.goal_pose;

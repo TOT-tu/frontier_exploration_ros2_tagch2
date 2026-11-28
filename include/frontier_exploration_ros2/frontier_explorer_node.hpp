@@ -161,6 +161,10 @@ private:
   bool candidate_export_enabled_{false};
   std::string candidate_export_topic_{"explore/tag_ch2/frontier_batch"};
   std::size_t candidate_export_qos_depth_{10U};
+  std::size_t tag_ch2_max_decision_requests_{15U};
+  std::size_t tag_ch2_decision_request_count_{0U};
+  std::size_t tag_ch2_max_navigate_submissions_{10U};
+  std::size_t navigate_submission_count_{0U};
 
   // Subscriptions and timers.
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
