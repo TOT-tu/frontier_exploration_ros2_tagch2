@@ -18,11 +18,15 @@ limitations under the License.
 
 #include <action_msgs/msg/goal_status.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
 
 #include <chrono>
+#include <iomanip>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -34,6 +38,70 @@ limitations under the License.
 
 namespace frontier_exploration_ros2
 {
+
+class FrontierExplorerNodeTestAccess
+{
+public:
+  static void arm_tag_ch2_decision(
+    FrontierExplorerNode & node,
+    const msg::TagCh2FrontierBatch & batch,
+    std::uint64_t decision_id,
+    const FrontierLike & frontier)
+  {
+    node.latest_tag_ch2_batch_ = batch;
+    node.core_->exploration_enabled = true;
+    node.core_->tag_ch2_waiting_decision_ = true;
+    node.core_->tag_ch2_active_decision_id_ = decision_id;
+    node.core_->tag_ch2_pending_frontier_sequence_ = {frontier};
+    node.core_->tag_ch2_navigation_opportunity_id_ = 9U;
+    node.core_->tag_ch2_decision_attempt_count_ = 1U;
+    node.core_->tag_ch2_navigation_opportunity_active_ = true;
+  }
+
+  static void receive(
+    FrontierExplorerNode & node,
+    const msg::TagCh2DecisionResult & result)
+  {
+    node.receiveTagCh2DecisionResult(
+      std::make_shared<const msg::TagCh2DecisionResult>(result));
+  }
+
+  static bool exploration_enabled(const FrontierExplorerNode & node)
+  {
+    return node.core_->exploration_enabled;
+  }
+
+  static bool waiting_decision(const FrontierExplorerNode & node)
+  {
+    return node.core_->tag_ch2_waiting_decision();
+  }
+
+  static int current_dispatch_id(const FrontierExplorerNode & node)
+  {
+    return node.core_->current_dispatch_id;
+  }
+
+  static bool goal_in_progress(const FrontierExplorerNode & node)
+  {
+    return node.core_->goal_in_progress;
+  }
+
+  static std::string goal_uuid(const FrontierExplorerNode & node, int dispatch_id)
+  {
+    const auto found = node.navigate_goal_uuid_by_dispatch_.find(dispatch_id);
+    return found == node.navigate_goal_uuid_by_dispatch_.end() ? "" : found->second;
+  }
+
+  static void deliver_late_result(FrontierExplorerNode & node, int dispatch_id)
+  {
+    node.core_->get_result_callback(
+      dispatch_id,
+      action_msgs::msg::GoalStatus::STATUS_ABORTED,
+      1,
+      "late result");
+  }
+};
+
 namespace
 {
 
@@ -86,6 +154,42 @@ nav_msgs::msg::OccupancyGrid build_grid(int width, int height, int default_value
   msg.info.origin.orientation.w = 1.0;
   msg.data.assign(static_cast<std::size_t>(width * height), static_cast<int8_t>(default_value));
   return msg;
+}
+
+msg::TagCh2FrontierBatch make_tag_ch2_batch()
+{
+  msg::TagCh2FrontierBatch batch;
+  batch.header.frame_id = "map";
+  batch.session_id = "test-session";
+  batch.batch_id = 42U;
+  msg::TagCh2FrontierCandidate candidate;
+  candidate.source_index = 7U;
+  candidate.center_cell_x = 2;
+  candidate.center_cell_y = 3;
+  candidate.has_goal_point = true;
+  candidate.goal_point.x = 2.0;
+  candidate.goal_point.y = 3.0;
+  batch.candidates.push_back(candidate);
+  return batch;
+}
+
+msg::TagCh2DecisionResult make_tag_ch2_result(
+  std::uint8_t status,
+  bool cleanup_confirmed,
+  std::uint64_t decision_id = 11U)
+{
+  msg::TagCh2DecisionResult result;
+  result.session_id = "test-session";
+  result.batch_id = 42U;
+  result.decision_id = decision_id;
+  result.status = status;
+  result.reason = "test";
+  result.selected_source_index = 7U;
+  result.selected_sequence_index = 0U;
+  result.selected_goal.header.frame_id = "map";
+  result.selected_goal.pose = make_pose(2.0, 3.0);
+  result.query_cleanup_confirmed = cleanup_confirmed;
+  return result;
 }
 
 TEST(ControlCoreSessionTests, StopExplorationSessionDisablesScheduling)
@@ -433,7 +537,10 @@ protected:
     }
   }
 
-  void create_node(bool autostart, bool control_service_enabled = true)
+  void create_node(
+    bool autostart,
+    bool control_service_enabled = true,
+    const std::string & decision_mode = "original_mrtsp")
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides({
@@ -441,6 +548,7 @@ protected:
       rclcpp::Parameter("control_service_enabled", control_service_enabled),
       rclcpp::Parameter("completion_event_enabled", false),
       rclcpp::Parameter("frontier_suppression_enabled", false),
+      rclcpp::Parameter("tag_ch2_decision_mode", decision_mode),
     });
     node_ = std::make_shared<FrontierExplorerNode>(options);
     executor_->add_node(node_);
@@ -511,6 +619,110 @@ protected:
   rclcpp::Node::SharedPtr helper_node_;
   std::shared_ptr<FrontierExplorerNode> node_;
 };
+
+TEST_F(FrontierControlNodeTests, CurrentUnconfirmedTagCh2ResultsSafetyBlockProductionNode)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  const auto frontier = make_frontier(2.0, 3.0, 10);
+
+  for (const auto status : {
+      msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED,
+      msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION})
+  {
+    FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(*node_, batch, 11U, frontier);
+    const auto result = make_tag_ch2_result(status, false);
+    FrontierExplorerNodeTestAccess::receive(*node_, result);
+    EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+    EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
+  }
+}
+
+TEST_F(FrontierControlNodeTests, StaleUnconfirmedTagCh2ResultDoesNotBlockCurrentDecision)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
+
+  const auto stale = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, false, 10U);
+  FrontierExplorerNodeTestAccess::receive(*node_, stale);
+
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
+}
+
+TEST_F(FrontierControlNodeTests, FakeNavigateActionBindsDecisionDispatchUuidAndTerminalResult)
+{
+  using NavigateToPose = nav2_msgs::action::NavigateToPose;
+  using GoalHandle = rclcpp_action::ServerGoalHandle<NavigateToPose>;
+  std::vector<std::string> server_goal_uuids;
+  std::vector<geometry_msgs::msg::PoseStamped> server_goal_poses;
+  auto uuid_string = [](const rclcpp_action::GoalUUID & uuid) {
+      std::ostringstream out;
+      out << std::hex << std::setfill('0');
+      for (const auto byte : uuid) {
+        out << std::setw(2) << static_cast<unsigned int>(byte);
+      }
+      return out.str();
+    };
+  auto server = rclcpp_action::create_server<NavigateToPose>(
+    helper_node_,
+    "/navigate_to_pose",
+    [](const rclcpp_action::GoalUUID &, std::shared_ptr<const NavigateToPose::Goal>) {
+      return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+    },
+    [](const std::shared_ptr<GoalHandle>) {
+      return rclcpp_action::CancelResponse::ACCEPT;
+    },
+    [&server_goal_uuids, &server_goal_poses, uuid_string](const std::shared_ptr<GoalHandle> handle) {
+      server_goal_uuids.push_back(uuid_string(handle->get_goal_id()));
+      server_goal_poses.push_back(handle->get_goal()->pose);
+      handle->succeed(std::make_shared<NavigateToPose::Result>());
+    });
+  ASSERT_NE(server, nullptr);
+
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
+  const auto result = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true);
+  FrontierExplorerNodeTestAccess::receive(*node_, result);
+
+  ASSERT_TRUE(wait_for_condition([&server_goal_uuids]() {return server_goal_uuids.size() == 1U;},
+      std::chrono::milliseconds(3000)));
+  ASSERT_TRUE(wait_for_condition([this]() {
+      return !FrontierExplorerNodeTestAccess::goal_in_progress(*node_);
+    }, std::chrono::milliseconds(3000)));
+  const int first_dispatch = FrontierExplorerNodeTestAccess::current_dispatch_id(*node_);
+  ASSERT_EQ(first_dispatch, 1);
+  ASSERT_EQ(server_goal_poses.size(), 1U);
+  EXPECT_DOUBLE_EQ(server_goal_poses.front().pose.position.x, 2.0);
+  EXPECT_DOUBLE_EQ(server_goal_poses.front().pose.position.y, 3.0);
+  EXPECT_EQ(
+    FrontierExplorerNodeTestAccess::goal_uuid(*node_, first_dispatch),
+    server_goal_uuids.front());
+
+  // A new navigation opportunity establishes a newer dispatch.  A terminal
+  // callback for the old dispatch must not alter its lifecycle.
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 12U, make_frontier(2.0, 3.0, 10));
+  auto second = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true, 12U);
+  FrontierExplorerNodeTestAccess::receive(*node_, second);
+  ASSERT_TRUE(wait_for_condition([&server_goal_uuids]() {return server_goal_uuids.size() == 2U;},
+      std::chrono::milliseconds(3000)));
+  ASSERT_TRUE(wait_for_condition([this]() {
+      return !FrontierExplorerNodeTestAccess::goal_in_progress(*node_);
+    }, std::chrono::milliseconds(3000)));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 2);
+  FrontierExplorerNodeTestAccess::deliver_late_result(*node_, first_dispatch);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 2);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::goal_uuid(*node_, 2), server_goal_uuids.back());
+}
 
 TEST(ControlCliParserTests, ParsesImmediateStart)
 {

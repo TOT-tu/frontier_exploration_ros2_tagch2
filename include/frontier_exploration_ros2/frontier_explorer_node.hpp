@@ -46,6 +46,8 @@ limitations under the License.
 namespace frontier_exploration_ros2
 {
 
+class FrontierExplorerNodeTestAccess;
+
 // ROS 2 wiring layer for FrontierExplorerCore (subscriptions, actions, worker queue, diagnostics).
 class FrontierExplorerNode : public rclcpp::Node
 {
@@ -58,6 +60,7 @@ public:
   bool quitRequested() const;
 
 private:
+  friend class FrontierExplorerNodeTestAccess;
   using NavigateToPose = nav2_msgs::action::NavigateToPose;
   using NavigateGoalHandle = rclcpp_action::ClientGoalHandle<NavigateToPose>;
 
