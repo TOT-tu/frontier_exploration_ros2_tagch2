@@ -162,26 +162,30 @@ void FrontierExplorerCore::try_send_next_goal()
   }
 
   no_frontiers_reported = false;
-  auto selection = select_frontier(filtered_frontiers, *current_pose);
-  if (escape_mode_active && selection.frontier.has_value()) {
-    selection.mode = "escape";
-  }
   publish_frontier_markers(filtered_frontiers);
-
-  if (!selection.frontier.has_value()) {
-    if (!no_reachable_frontier_reported) {
-      callbacks.log_info(
-        "No reachable frontier candidate is available right now; waiting for a map update");
-      no_reachable_frontier_reported = true;
+  FrontierSequence frontier_sequence;
+  std::string selection_mode = "mrtsp";
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement") {
+    // TAG_CH2 receives the complete post-suppression pool.  It performs its
+    // own top-M, risk and DP ordering; the original MRTSP ordering is not an
+    // input identity for the online decision.
+    frontier_sequence = filtered_frontiers;
+    selection_mode = escape_mode_active ? "tag_ch2_escape_input" : "tag_ch2_input";
+  } else {
+    auto selection = select_frontier(filtered_frontiers, *current_pose);
+    if (escape_mode_active && selection.frontier.has_value()) {selection.mode = "escape";}
+    if (!selection.frontier.has_value()) {
+      if (!no_reachable_frontier_reported) {
+        callbacks.log_info(
+          "No reachable frontier candidate is available right now; waiting for a map update");
+        no_reachable_frontier_reported = true;
+      }
+      return;
     }
-    return;
+    no_reachable_frontier_reported = false;
+    frontier_sequence = select_frontier_sequence(filtered_frontiers, *current_pose, selection.frontier);
+    selection_mode = selection.mode;
   }
-
-  no_reachable_frontier_reported = false;
-  const auto frontier_sequence = select_frontier_sequence(
-    filtered_frontiers,
-    *current_pose,
-    selection.frontier);
   if (frontier_sequence.empty()) {
     return;
   }
@@ -201,25 +205,25 @@ void FrontierExplorerCore::try_send_next_goal()
 
   send_frontier_goal(
     frontier_sequence,
-    *current_pose,
-    "Sending frontier goal (" + selection.mode + "): " + describe_frontier(frontier_sequence.front()),
+    *current_pose, "Sending frontier goal (" + selection_mode + "): " +
+    describe_frontier(frontier_sequence.front()),
     escape_mode_active);
 }
 
 bool FrontierExplorerCore::accept_tag_ch2_decision(
-  std::uint64_t decision_id, std::uint32_t source_index,
+  std::uint64_t decision_id, std::uint32_t sequence_index,
   const geometry_msgs::msg::PoseStamped & goal_pose,
   const std::string & status, const std::string & reason)
 {
   if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
     decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
-    source_index >= tag_ch2_pending_frontier_sequence_.size() ||
+    sequence_index >= tag_ch2_pending_frontier_sequence_.size() ||
     (status != "ONLINE_SELECTED" && status != "FALLBACK_SELECTED"))
   {
     callbacks.log_warn("Rejected TAG_CH2 decision result: identity, lifecycle, or status invalid");
     return false;
   }
-  const auto frontier = tag_ch2_pending_frontier_sequence_[source_index];
+  const auto frontier = tag_ch2_pending_frontier_sequence_[sequence_index];
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();

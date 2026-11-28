@@ -186,7 +186,7 @@ public:
   void try_send_next_goal();
 
   bool accept_tag_ch2_decision(
-    std::uint64_t decision_id, std::uint32_t source_index,
+    std::uint64_t decision_id, std::uint32_t sequence_index,
     const geometry_msgs::msg::PoseStamped & goal_pose,
     const std::string & status, const std::string & reason);
   void cancel_tag_ch2_decision(const std::string & reason);

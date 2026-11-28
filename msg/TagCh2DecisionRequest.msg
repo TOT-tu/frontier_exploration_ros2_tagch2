@@ -4,5 +4,6 @@ uint64 batch_id
 string source_revision
 uint64 parameter_fingerprint
 geometry_msgs/Pose robot_pose
+TagCh2FrontierBatch batch
 TagCh2FrontierCandidate[] candidates
 uint32[] source_indices

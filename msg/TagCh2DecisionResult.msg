@@ -9,6 +9,7 @@ uint64 batch_id
 uint8 status
 string reason
 uint32 selected_source_index
+uint32 selected_sequence_index
 geometry_msgs/PoseStamped selected_goal
 uint32[] selected_sequence
 uint64 matrix_revision

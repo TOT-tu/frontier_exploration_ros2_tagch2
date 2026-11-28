@@ -1367,6 +1367,7 @@ bool FrontierExplorerNode::requestTagCh2Decision(
   request.source_revision = batch.source_revision;
   request.parameter_fingerprint = batch.parameters.fingerprint_fnv1a64;
   request.robot_pose = pose;
+  request.batch = batch;
   request.candidates = batch.candidates;
   request.source_indices.reserve(sequence.size());
   for (const auto & frontier : sequence) {
@@ -1398,7 +1399,8 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
 {
   if (!message || !core_ || !latest_tag_ch2_batch_ ||
     message->session_id != latest_tag_ch2_batch_->session_id ||
-    message->batch_id != latest_tag_ch2_batch_->batch_id)
+    message->batch_id != latest_tag_ch2_batch_->batch_id ||
+    message->decision_id != core_->tag_ch2_active_decision_id())
   {
     RCLCPP_WARN(this->get_logger(), "Ignoring TAG_CH2 result with stale request identity");
     return;
@@ -1406,8 +1408,30 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
     "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
+  if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
+    message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
+    if (message->query_cleanup_confirmed) {
+      core_->cancel_tag_ch2_decision(message->reason);
+      core_->try_send_next_goal();
+    }
+    return;
+  }
+  const auto match = std::find_if(
+    latest_tag_ch2_batch_->candidates.begin(), latest_tag_ch2_batch_->candidates.end(),
+    [message](const auto & candidate) {
+      return candidate.source_index == message->selected_source_index;
+    });
+  if (match == latest_tag_ch2_batch_->candidates.end() || !match->has_goal_point ||
+    match->goal_point.x != message->selected_goal.pose.position.x ||
+    match->goal_point.y != message->selected_goal.pose.position.y ||
+    message->selected_goal.header.frame_id != latest_tag_ch2_batch_->header.frame_id ||
+    !message->query_cleanup_confirmed) {
+    RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result with invalid frozen endpoint or cleanup state");
+    core_->cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
+    return;
+  }
   if (!core_->accept_tag_ch2_decision(
-      message->decision_id, message->selected_source_index, message->selected_goal,
+      message->decision_id, message->selected_sequence_index, message->selected_goal,
       status, message->reason))
   {
     RCLCPP_WARN(this->get_logger(), "TAG_CH2 result rejected by core lifecycle gate");
