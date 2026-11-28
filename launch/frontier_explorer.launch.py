@@ -7,6 +7,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _create_frontier_actions(context):
@@ -29,9 +30,10 @@ def _create_frontier_actions(context):
         "costmap_qos_reliability": costmap_qos_reliability,
     }
     if autostart_value != "":
-        frontier_overrides["autostart"] = autostart_value
+        frontier_overrides["autostart"] = ParameterValue(autostart_value, value_type=bool)
     if control_service_enabled_value != "":
-        frontier_overrides["control_service_enabled"] = control_service_enabled_value
+        frontier_overrides["control_service_enabled"] = ParameterValue(
+            control_service_enabled_value, value_type=bool)
 
     frontier_node = Node(
         package="frontier_exploration_ros2",
