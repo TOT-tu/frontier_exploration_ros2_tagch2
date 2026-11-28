@@ -226,7 +226,9 @@ void FrontierExplorerCore::try_send_next_goal()
 bool FrontierExplorerCore::accept_tag_ch2_decision(
   std::uint64_t decision_id, std::uint32_t sequence_index,
   const geometry_msgs::msg::PoseStamped & goal_pose,
-  const std::string & status, const std::string & reason)
+  const std::string & status, const std::string & reason,
+  const std::string & session_id, std::uint64_t batch_id,
+  std::uint32_t selected_source_index)
 {
   if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
     decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
@@ -237,16 +239,20 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
     return false;
   }
   const auto frontier = tag_ch2_pending_frontier_sequence_[sequence_index];
+  pending_tag_ch2_dispatch_context_ = TagCh2DispatchContext{
+    session_id,
+    batch_id,
+    decision_id,
+    tag_ch2_navigation_opportunity_id_,
+    tag_ch2_decision_attempt_count_,
+    sequence_index,
+    selected_source_index};
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   const bool sent = send_pose_goal(
     goal_pose, "tag_ch2_refinement", frontier, {},
     "Sending TAG_CH2 decision goal (" + status + "): " + reason);
-  if (sent) {
-    tag_ch2_navigation_opportunity_active_ = false;
-    tag_ch2_decision_attempt_count_ = 0U;
-  }
   return sent;
 }
 
@@ -280,6 +286,7 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_decision_attempt_count_ = 0U;
   tag_ch2_navigation_opportunity_active_ = false;
+  pending_tag_ch2_dispatch_context_.reset();
   pending_frontier_selection_mode.clear();
   pending_frontier_dispatch_context.clear();
   active_goal_blocked_reason.reset();
@@ -1080,9 +1087,10 @@ void FrontierExplorerCore::dispatch_goal_request(
     frontier,
     frontier_sequence,
     action_name,
+    pending_tag_ch2_dispatch_context_,
   };
 
-  callbacks.dispatch_goal_request(GoalDispatchRequest{
+  GoalDispatchRequest dispatch_request{
     dispatch_id,
     action_name,
     goal_kind,
@@ -1090,7 +1098,20 @@ void FrontierExplorerCore::dispatch_goal_request(
     frontier,
     frontier_sequence,
     description,
-  });
+  };
+  if (pending_tag_ch2_dispatch_context_) {
+    const auto & tag = *pending_tag_ch2_dispatch_context_;
+    dispatch_request.tag_ch2_decision = true;
+    dispatch_request.tag_ch2_session_id = tag.session_id;
+    dispatch_request.tag_ch2_batch_id = tag.batch_id;
+    dispatch_request.tag_ch2_decision_id = tag.decision_id;
+    dispatch_request.tag_ch2_navigation_opportunity_id = tag.navigation_opportunity_id;
+    dispatch_request.tag_ch2_decision_attempt_index = tag.decision_attempt_index;
+    dispatch_request.tag_ch2_selected_sequence_index = tag.selected_sequence_index;
+    dispatch_request.tag_ch2_selected_source_index = tag.selected_source_index;
+    pending_tag_ch2_dispatch_context_.reset();
+  }
+  callbacks.dispatch_goal_request(dispatch_request);
 }
 
 void FrontierExplorerCore::clear_active_goal_state()
@@ -1253,6 +1274,16 @@ void FrontierExplorerCore::get_result_callback(
   cancel_request_in_progress = false;
   // Cancel reason must not leak to the next goal lifecycle.
   pending_cancel_reason.reset();
+  if (goal_kind == "tag_ch2_refinement" &&
+    (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED ||
+    status == action_msgs::msg::GoalStatus::STATUS_ABORTED ||
+    status == action_msgs::msg::GoalStatus::STATUS_CANCELED))
+  {
+    // Only a trusted terminal callback closes the opportunity.  Sending the
+    // request or receiving a goal handle does not reset its local budget.
+    tag_ch2_navigation_opportunity_active_ = false;
+    tag_ch2_decision_attempt_count_ = 0U;
+  }
   clear_active_goal_state();
 
   if (!exploration_enabled) {

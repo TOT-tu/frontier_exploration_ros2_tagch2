@@ -155,10 +155,19 @@ TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBo
   geometry_msgs::msg::PoseStamped selected;
   selected.header.frame_id = "map";
   selected.pose = make_pose(4.0, 4.0);
-  ASSERT_TRUE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "test"));
+  ASSERT_TRUE(core.accept_tag_ch2_decision(
+    1, 0, selected, "ONLINE_SELECTED", "test", "session-1", 7, 3));
   EXPECT_FALSE(core.tag_ch2_waiting_decision());
   EXPECT_EQ(dispatch_calls, 1);
   EXPECT_EQ(dispatched.goal_kind, "tag_ch2_refinement");
+  EXPECT_TRUE(dispatched.tag_ch2_decision);
+  EXPECT_EQ(dispatched.tag_ch2_session_id, "session-1");
+  EXPECT_EQ(dispatched.tag_ch2_batch_id, 7U);
+  EXPECT_EQ(dispatched.tag_ch2_decision_id, 1U);
+  EXPECT_EQ(dispatched.tag_ch2_selected_sequence_index, 0U);
+  EXPECT_EQ(dispatched.tag_ch2_selected_source_index, 3U);
+  EXPECT_GT(dispatched.tag_ch2_navigation_opportunity_id, 0U);
+  EXPECT_EQ(dispatched.tag_ch2_decision_attempt_index, 1U);
   EXPECT_DOUBLE_EQ(dispatched.goal_pose.pose.position.x, 4.0);
 }
 

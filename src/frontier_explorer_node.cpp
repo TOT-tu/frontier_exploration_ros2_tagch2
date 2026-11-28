@@ -68,7 +68,7 @@ std::string goal_uuid_string(
   if (!handle) {return {};}
   std::ostringstream out;
   out << std::hex << std::setfill('0');
-  for (const auto byte : handle->get_goal_id().uuid) {
+  for (const auto byte : handle->get_goal_id()) {
     out << std::setw(2) << static_cast<unsigned int>(byte);
   }
   return out.str();
@@ -1429,6 +1429,12 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     RCLCPP_WARN(this->get_logger(), "Ignoring TAG_CH2 result with stale request identity");
     return;
   }
+  if (!message->query_cleanup_confirmed) {
+    RCLCPP_ERROR(this->get_logger(),
+      "TAG_CH2 result for current request has unconfirmed query cleanup; entering SAFETY_BLOCKED");
+    core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
+    return;
+  }
   const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
     "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
@@ -1437,12 +1443,6 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     if (message->query_cleanup_confirmed) {
       core_->cancel_tag_ch2_decision(message->reason);
       core_->try_send_next_goal();
-    } else {
-      // An unconfirmed query/action cleanup is a hard safety boundary.  Do
-      // not turn an uncertain lifecycle into another decision opportunity.
-      RCLCPP_ERROR(this->get_logger(),
-        "TAG_CH2 decision cleanup unconfirmed; entering SAFETY_BLOCKED state");
-      core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
     }
     return;
   }
@@ -1462,7 +1462,8 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   }
   if (!core_->accept_tag_ch2_decision(
       message->decision_id, message->selected_sequence_index, message->selected_goal,
-      status, message->reason))
+      status, message->reason, message->session_id, message->batch_id,
+      message->selected_source_index))
   {
     RCLCPP_WARN(this->get_logger(), "TAG_CH2 result rejected by core lifecycle gate");
   }
@@ -1504,6 +1505,19 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
     return;
   }
   ++navigate_submission_count_;
+  if (request.tag_ch2_decision) {
+    RCLCPP_INFO(this->get_logger(),
+      "TAG_CH2 DECISION_ACCEPTED session=%s batch=%lu decision=%lu opportunity=%lu attempt=%zu "
+      "sequence_index=%u source_index=%u dispatch_id=%d",
+      request.tag_ch2_session_id.c_str(),
+      static_cast<unsigned long>(request.tag_ch2_batch_id),
+      static_cast<unsigned long>(request.tag_ch2_decision_id),
+      static_cast<unsigned long>(request.tag_ch2_navigation_opportunity_id),
+      request.tag_ch2_decision_attempt_index,
+      request.tag_ch2_selected_sequence_index,
+      request.tag_ch2_selected_source_index,
+      request.dispatch_id);
+  }
   NavigateToPose::Goal goal_request;
   // Core provides fully prepared pose/action metadata in request.
   goal_request.pose = request.goal_pose;

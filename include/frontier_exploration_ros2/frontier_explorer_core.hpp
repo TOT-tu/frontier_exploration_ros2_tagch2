@@ -59,6 +59,25 @@ struct GoalDispatchRequest
   std::optional<FrontierLike> frontier;
   FrontierSequence frontier_sequence;
   std::string description;
+  bool tag_ch2_decision{false};
+  std::string tag_ch2_session_id;
+  std::uint64_t tag_ch2_batch_id{};
+  std::uint64_t tag_ch2_decision_id{};
+  std::uint64_t tag_ch2_navigation_opportunity_id{};
+  std::size_t tag_ch2_decision_attempt_index{};
+  std::uint32_t tag_ch2_selected_sequence_index{};
+  std::uint32_t tag_ch2_selected_source_index{};
+};
+
+struct TagCh2DispatchContext
+{
+  std::string session_id;
+  std::uint64_t batch_id{};
+  std::uint64_t decision_id{};
+  std::uint64_t navigation_opportunity_id{};
+  std::size_t decision_attempt_index{};
+  std::uint32_t selected_sequence_index{};
+  std::uint32_t selected_source_index{};
 };
 
 // Runtime behavior knobs for frontier selection, goal updates, and settle policy.
@@ -188,7 +207,9 @@ public:
   bool accept_tag_ch2_decision(
     std::uint64_t decision_id, std::uint32_t sequence_index,
     const geometry_msgs::msg::PoseStamped & goal_pose,
-    const std::string & status, const std::string & reason);
+    const std::string & status, const std::string & reason,
+    const std::string & session_id = {}, std::uint64_t batch_id = 0U,
+    std::uint32_t selected_source_index = 0U);
   void cancel_tag_ch2_decision(const std::string & reason);
 
   std::pair<double, double> frontier_position(const FrontierLike & frontier) const;
@@ -500,9 +521,11 @@ private:
     std::optional<FrontierLike> frontier;
     FrontierSequence frontier_sequence;
     std::string action_name;
+    std::optional<TagCh2DispatchContext> tag_ch2;
   };
 
   std::unordered_map<int, DispatchContext> dispatch_contexts;
+  std::optional<TagCh2DispatchContext> pending_tag_ch2_dispatch_context_;
 
   bool debug_outputs_enabled() const;
   void throttled_debug(const std::string & message);
