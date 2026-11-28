@@ -187,6 +187,45 @@ TEST(ControlCoreSessionTests, TagCh2CancelInvalidatesPendingDecision)
   EXPECT_FALSE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "late"));
 }
 
+TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChanges)
+{
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  int request_calls = 0;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{1'000'000'000};};
+  callbacks.get_current_pose = []() {
+      return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));
+    };
+  callbacks.frontier_search = [](const geometry_msgs::msg::Pose &, const OccupancyGrid2d &,
+    const OccupancyGrid2d &, const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.robot_map_cell = {1, 1};
+      result.frontiers = {make_frontier(2.0, 2.0, 10)};
+      return result;
+    };
+  callbacks.request_tag_ch2_decision =
+    [&request_calls](std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++request_calls;
+      return true;
+    };
+  FrontierExplorerCore core(params, callbacks);
+  core.map = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.costmap = OccupancyGrid2d(build_grid(10, 10, 0));
+
+  core.try_send_next_goal();
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  core.cancel_tag_ch2_decision("first invalid decision");
+  core.try_send_next_goal();
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  core.cancel_tag_ch2_decision("second invalid decision");
+  // A changed decision/batch identity is represented by the next scheduler
+  // invocation; it must not create a third request for the same opportunity.
+  core.try_send_next_goal();
+  EXPECT_EQ(request_calls, 2);
+  EXPECT_FALSE(core.tag_ch2_waiting_decision());
+}
+
 TEST(ControlCoreSessionTests, StartExplorationSessionResetsSessionState)
 {
   FrontierExplorerCoreCallbacks callbacks;

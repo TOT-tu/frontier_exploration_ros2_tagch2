@@ -476,6 +476,12 @@ public:
   std::uint64_t tag_ch2_decision_sequence_{0U};
   std::uint64_t tag_ch2_active_decision_id_{0U};
   FrontierSequence tag_ch2_pending_frontier_sequence_;
+  // Bounded attempts belong to a navigation opportunity, not to a decision
+  // or batch identity. They reset only after a valid goal is dispatched or a
+  // new exploration session starts.
+  std::uint64_t tag_ch2_navigation_opportunity_id_{0U};
+  std::size_t tag_ch2_decision_attempt_count_{0U};
+  bool tag_ch2_navigation_opportunity_active_{false};
 
   // Shutdown guard for callbacks racing during teardown.
   bool shutdown_requested{false};

@@ -22,6 +22,7 @@ limitations under the License.
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <geometry_msgs/msg/pose.hpp>
@@ -165,6 +166,7 @@ private:
   std::size_t tag_ch2_decision_request_count_{0U};
   std::size_t tag_ch2_max_navigate_submissions_{10U};
   std::size_t navigate_submission_count_{0U};
+  std::unordered_map<int, std::string> navigate_goal_uuid_by_dispatch_;
 
   // Subscriptions and timers.
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;

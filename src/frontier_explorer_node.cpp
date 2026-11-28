@@ -31,7 +31,9 @@ limitations under the License.
 #include <chrono>
 #include <cstddef>
 #include <cmath>
+#include <iomanip>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -58,6 +60,18 @@ std::string make_candidate_export_session_id()
   const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
   return "frontier-explorer-" + std::to_string(nanoseconds) + "-" +
          std::to_string(++sequence);
+}
+
+std::string goal_uuid_string(
+  const rclcpp_action::ClientGoalHandle<nav2_msgs::action::NavigateToPose>::SharedPtr & handle)
+{
+  if (!handle) {return {};}
+  std::ostringstream out;
+  out << std::hex << std::setfill('0');
+  for (const auto byte : handle->get_goal_id().uuid) {
+    out << std::setw(2) << static_cast<unsigned int>(byte);
+  }
+  return out.str();
 }
 
 // Adapts Nav2 goal handle API to the core's transport-agnostic interface.
@@ -1423,6 +1437,12 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     if (message->query_cleanup_confirmed) {
       core_->cancel_tag_ch2_decision(message->reason);
       core_->try_send_next_goal();
+    } else {
+      // An unconfirmed query/action cleanup is a hard safety boundary.  Do
+      // not turn an uncertain lifecycle into another decision opportunity.
+      RCLCPP_ERROR(this->get_logger(),
+        "TAG_CH2 decision cleanup unconfirmed; entering SAFETY_BLOCKED state");
+      core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
     }
     return;
   }
@@ -1495,6 +1515,11 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
       std::shared_ptr<GoalHandleInterface> wrapped_handle;
       bool accepted = static_cast<bool>(goal_handle);
       if (accepted) {
+        const auto uuid = goal_uuid_string(goal_handle);
+        navigate_goal_uuid_by_dispatch_[dispatch_id] = uuid;
+        RCLCPP_INFO(this->get_logger(),
+          "TAG_CH2 dispatch_id=%d NavigateToPose goal accepted goal_uuid=%s",
+          dispatch_id, uuid.c_str());
         // Wrap Nav2 handle so core can request cancel through transport-agnostic interface.
         wrapped_handle = std::make_shared<NavigateGoalHandleAdapter>(
           goal_handle,
@@ -1551,6 +1576,11 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
         status,
         error_code,
         error_msg);
+      const auto it = navigate_goal_uuid_by_dispatch_.find(dispatch_id);
+      RCLCPP_INFO(this->get_logger(),
+        "TAG_CH2 dispatch_id=%d NavigateToPose terminal_status=%d goal_uuid=%s",
+        dispatch_id, status,
+        it == navigate_goal_uuid_by_dispatch_.end() ? "UNAVAILABLE" : it->second.c_str());
     };
 
   try {

@@ -191,8 +191,21 @@ void FrontierExplorerCore::try_send_next_goal()
   }
 
   if (params.tag_ch2_decision_mode == "tag_ch2_refinement" && callbacks.request_tag_ch2_decision) {
+    if (!tag_ch2_navigation_opportunity_active_) {
+      tag_ch2_navigation_opportunity_active_ = true;
+      ++tag_ch2_navigation_opportunity_id_;
+      tag_ch2_decision_attempt_count_ = 0U;
+    }
+    if (tag_ch2_decision_attempt_count_ >= 2U) {
+      callbacks.log_warn(
+        "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
+        " exhausted bounded decision attempts (REDECISION_EXHAUSTED)");
+      stop_exploration_session("REDECISION_EXHAUSTED");
+      return;
+    }
     const auto decision_id = ++tag_ch2_decision_sequence_;
     if (callbacks.request_tag_ch2_decision(decision_id, *current_pose, frontier_sequence)) {
+      ++tag_ch2_decision_attempt_count_;
       tag_ch2_waiting_decision_ = true;
       tag_ch2_active_decision_id_ = decision_id;
       tag_ch2_pending_frontier_sequence_ = frontier_sequence;
@@ -227,9 +240,14 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
-  return send_pose_goal(
+  const bool sent = send_pose_goal(
     goal_pose, "tag_ch2_refinement", frontier, {},
     "Sending TAG_CH2 decision goal (" + status + "): " + reason);
+  if (sent) {
+    tag_ch2_navigation_opportunity_active_ = false;
+    tag_ch2_decision_attempt_count_ = 0U;
+  }
+  return sent;
 }
 
 void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
@@ -238,6 +256,8 @@ void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
+  // Cancellation is not a new navigation opportunity; retain the local
+  // attempt count across changing decision/batch identities.
   callbacks.log_warn("TAG_CH2 decision cancelled: " + reason);
 }
 
@@ -258,6 +278,8 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
+  tag_ch2_decision_attempt_count_ = 0U;
+  tag_ch2_navigation_opportunity_active_ = false;
   pending_frontier_selection_mode.clear();
   pending_frontier_dispatch_context.clear();
   active_goal_blocked_reason.reset();
