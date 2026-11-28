@@ -1604,7 +1604,7 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
       request.dispatch_id,
       nullptr,
       false,
-      std::string("Failed to send frontier goal: ") + exc.what());
+      std::string("SUBMISSION_UNCERTAIN: Failed to send frontier goal: ") + exc.what());
   }
 }
 

@@ -1170,6 +1170,13 @@ void FrontierExplorerCore::goal_response_callback(
     if (context.has_value() && context->goal_kind == "frontier") {
       record_failed_frontier_attempt(context->frontier);
     }
+    if (context.has_value() && context->goal_kind == "tag_ch2_refinement" &&
+      error_message.rfind("SUBMISSION_UNCERTAIN:", 0U) == 0U)
+    {
+      callbacks.log_error("TAG_CH2 action submission uncertain; entering safety block");
+      stop_exploration_session("SAFETY_BLOCKED_ACTION_SUBMISSION_UNCERTAIN");
+      return;
+    }
     clear_active_goal_state();
     callbacks.log_error(error_message.empty() ? "Frontier goal was rejected" : error_message);
     return;

@@ -196,6 +196,41 @@ TEST(ControlCoreSessionTests, TagCh2CancelInvalidatesPendingDecision)
   EXPECT_FALSE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "late"));
 }
 
+TEST(ControlCoreSessionTests, TagCh2UncertainActionSubmissionStopsWithoutNewDecision)
+{
+  int request_calls = 0;
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{1'000'000'000};};
+  callbacks.get_current_pose = []() {return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));};
+  callbacks.wait_for_action_server = [](double) {return true;};
+  callbacks.frontier_search = [](const geometry_msgs::msg::Pose &, const OccupancyGrid2d &,
+    const OccupancyGrid2d &, const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.frontiers = {make_frontier(2.0, 2.0, 10)};
+      return result;
+    };
+  callbacks.request_tag_ch2_decision = [&request_calls](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++request_calls; return true;
+    };
+  callbacks.dispatch_goal_request = [](const GoalDispatchRequest &) {};
+  FrontierExplorerCore core(params, callbacks);
+  core.map = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.costmap = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.try_send_next_goal();
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  geometry_msgs::msg::PoseStamped selected;
+  selected.header.frame_id = "map";
+  selected.pose = make_pose(2.0, 2.0);
+  ASSERT_TRUE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "test", "s", 1, 0));
+  const int requests_before_uncertain = request_calls;
+  core.goal_response_callback(1, nullptr, false, "SUBMISSION_UNCERTAIN: transport threw");
+  EXPECT_FALSE(core.exploration_enabled);
+  EXPECT_EQ(request_calls, requests_before_uncertain);
+}
+
 TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChanges)
 {
   FrontierExplorerCoreParams params;
