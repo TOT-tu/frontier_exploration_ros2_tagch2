@@ -23,7 +23,7 @@ def _create_frontier_actions(context):
     costmap_qos_reliability = LaunchConfiguration("costmap_qos_reliability")
 
     frontier_overrides: dict[str, Any] = {
-        "use_sim_time": use_sim_time,
+        "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
         "map_qos_durability": map_qos_durability,
         "map_qos_autodetect_on_startup": map_qos_autodetect_on_startup,
         "map_qos_autodetect_timeout_s": map_qos_autodetect_timeout_s,
