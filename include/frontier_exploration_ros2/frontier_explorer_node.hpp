@@ -17,6 +17,7 @@ limitations under the License.
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,6 +36,9 @@ limitations under the License.
 
 #include "frontier_exploration_ros2/srv/control_exploration.hpp"
 #include "frontier_exploration_ros2/msg/tag_ch2_frontier_batch.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_decision_request.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_decision_result.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_decision_cancel.hpp"
 #include "frontier_exploration_ros2/qos_utils.hpp"
 #include "frontier_exploration_ros2/frontier_explorer_core.hpp"
 
@@ -66,6 +70,12 @@ private:
   void publishSelectedFrontierPose(const geometry_msgs::msg::PoseStamped & pose);
   void publishOptimizedMap(const nav_msgs::msg::OccupancyGrid & map_msg);
   void publishCandidateBatch(const FrontierDecisionBatchObservation & observation);
+  bool requestTagCh2Decision(
+    std::uint64_t decision_id, const geometry_msgs::msg::Pose & pose,
+    const FrontierSequence & sequence);
+  void receiveTagCh2DecisionResult(
+    const msg::TagCh2DecisionResult::ConstSharedPtr message);
+  void publishTagCh2DecisionCancel(std::uint8_t reason, const std::string & detail);
   bool frontierMapOptimizationEnabled() const;
   bool debugOutputsEnabled() const;
   void ensureMapProcessingTimer();
@@ -144,6 +154,10 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr selected_frontier_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr optimized_map_pub_;
   rclcpp::Publisher<msg::TagCh2FrontierBatch>::SharedPtr candidate_export_pub_;
+  rclcpp::Publisher<msg::TagCh2DecisionRequest>::SharedPtr tag_ch2_decision_request_pub_;
+  rclcpp::Publisher<msg::TagCh2DecisionCancel>::SharedPtr tag_ch2_decision_cancel_pub_;
+  rclcpp::Subscription<msg::TagCh2DecisionResult>::SharedPtr tag_ch2_decision_result_sub_;
+  std::optional<msg::TagCh2FrontierBatch> latest_tag_ch2_batch_;
   bool candidate_export_enabled_{false};
   std::string candidate_export_topic_{"explore/tag_ch2/frontier_batch"};
   std::size_t candidate_export_qos_depth_{10U};

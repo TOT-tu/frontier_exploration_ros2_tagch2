@@ -162,6 +162,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<bool>("completion_event_enabled", false);
   this->declare_parameter<std::string>("completion_event_topic", "exploration_complete");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
+  this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
   this->declare_parameter<int>("tag_ch2_candidate_export_qos_depth", 10);
@@ -267,6 +268,11 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
             "tag_ch2_candidate_export_topic must not be empty when export is enabled");
   }
   params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
+  params_.tag_ch2_decision_mode = this->get_parameter("tag_ch2_decision_mode").as_string();
+  if (params_.tag_ch2_decision_mode != "original_mrtsp" &&
+    params_.tag_ch2_decision_mode != "tag_ch2_refinement") {
+    throw std::invalid_argument("tag_ch2_decision_mode must be original_mrtsp or tag_ch2_refinement");
+  }
   params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
     make_candidate_export_session_id() : "DISABLED";
   completion_event_config_.enabled = this->get_parameter("completion_event_enabled").as_bool();
@@ -326,6 +332,18 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     candidate_export_pub_ = this->create_publisher<msg::TagCh2FrontierBatch>(
       candidate_export_topic_, export_qos);
   }
+  if (params_.tag_ch2_decision_mode == "tag_ch2_refinement") {
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(10)); qos.reliable(); qos.durability_volatile();
+    tag_ch2_decision_request_pub_ = this->create_publisher<msg::TagCh2DecisionRequest>(
+      "/explore/tag_ch2/decision_request", qos);
+    tag_ch2_decision_cancel_pub_ = this->create_publisher<msg::TagCh2DecisionCancel>(
+      "/explore/tag_ch2/decision_cancel", qos);
+    tag_ch2_decision_result_sub_ = this->create_subscription<msg::TagCh2DecisionResult>(
+      "/explore/tag_ch2/decision_result", qos,
+      [this](msg::TagCh2DecisionResult::ConstSharedPtr message) {
+        receiveTagCh2DecisionResult(message);
+      });
+  }
   if (control_service_enabled_) {
     control_service_ = this->create_service<srv::ControlExploration>(
       "control_exploration",
@@ -368,6 +386,11 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   callbacks.publish_candidate_batch = [this](
     const FrontierDecisionBatchObservation & observation) {
       this->publishCandidateBatch(observation);
+    };
+  callbacks.request_tag_ch2_decision = [this](
+    std::uint64_t decision_id, const geometry_msgs::msg::Pose & pose,
+    const FrontierSequence & sequence) {
+      return this->requestTagCh2Decision(decision_id, pose, sequence);
     };
   callbacks.on_exploration_complete = [this]() {
       this->publishCompletionEvent();
@@ -783,6 +806,7 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
 {
   ensureControlTimerCanceled();
   pending_quit_after_stop_ = quit_after_stop;
+  publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
   core_->stop_exploration_session(reason);
   publishFrontierMarkers({});
   enterColdIdle();
@@ -1323,8 +1347,87 @@ void FrontierExplorerNode::publishCandidateBatch(
   if (!candidate_export_enabled_ || !candidate_export_pub_) {
     return;
   }
-  candidate_export_pub_->publish(to_ros_message(
-      observation, FRONTIER_EXPLORATION_SOURCE_REVISION));
+  auto message = to_ros_message(observation, FRONTIER_EXPLORATION_SOURCE_REVISION);
+  latest_tag_ch2_batch_ = message;
+  candidate_export_pub_->publish(message);
+}
+
+bool FrontierExplorerNode::requestTagCh2Decision(
+  std::uint64_t decision_id, const geometry_msgs::msg::Pose & pose,
+  const FrontierSequence & sequence)
+{
+  if (!tag_ch2_decision_request_pub_ || !latest_tag_ch2_batch_ || sequence.empty()) {
+    return false;
+  }
+  const auto & batch = *latest_tag_ch2_batch_;
+  msg::TagCh2DecisionRequest request;
+  request.session_id = batch.session_id;
+  request.decision_id = decision_id;
+  request.batch_id = batch.batch_id;
+  request.source_revision = batch.source_revision;
+  request.parameter_fingerprint = batch.parameters.fingerprint_fnv1a64;
+  request.robot_pose = pose;
+  request.candidates = batch.candidates;
+  request.source_indices.reserve(sequence.size());
+  for (const auto & frontier : sequence) {
+    std::optional<std::uint32_t> matched;
+    for (const auto & candidate : batch.candidates) {
+      const bool same_cell = candidate.center_cell_x == frontier.center_cell.first &&
+        candidate.center_cell_y == frontier.center_cell.second;
+      const bool same_goal = !frontier.goal_point ||
+        (candidate.has_goal_point &&
+        std::abs(candidate.goal_point.x - frontier.goal_point->first) < 1.0e-6 &&
+        std::abs(candidate.goal_point.y - frontier.goal_point->second) < 1.0e-6);
+      if (same_cell && same_goal) {
+        matched = candidate.source_index;
+        break;
+      }
+    }
+    if (!matched) {
+      RCLCPP_WARN(this->get_logger(), "Unable to bind TAG_CH2 sequence candidate to exported source index");
+      return false;
+    }
+    request.source_indices.push_back(*matched);
+  }
+  tag_ch2_decision_request_pub_->publish(request);
+  return true;
+}
+
+void FrontierExplorerNode::receiveTagCh2DecisionResult(
+  const msg::TagCh2DecisionResult::ConstSharedPtr message)
+{
+  if (!message || !core_ || !latest_tag_ch2_batch_ ||
+    message->session_id != latest_tag_ch2_batch_->session_id ||
+    message->batch_id != latest_tag_ch2_batch_->batch_id)
+  {
+    RCLCPP_WARN(this->get_logger(), "Ignoring TAG_CH2 result with stale request identity");
+    return;
+  }
+  const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
+    "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
+    "FALLBACK_SELECTED" : "NO_VALID_DECISION";
+  if (!core_->accept_tag_ch2_decision(
+      message->decision_id, message->selected_source_index, message->selected_goal,
+      status, message->reason))
+  {
+    RCLCPP_WARN(this->get_logger(), "TAG_CH2 result rejected by core lifecycle gate");
+  }
+}
+
+void FrontierExplorerNode::publishTagCh2DecisionCancel(
+  std::uint8_t reason, const std::string & detail)
+{
+  if (!tag_ch2_decision_cancel_pub_ || !core_ || !latest_tag_ch2_batch_ ||
+    !core_->tag_ch2_waiting_decision()) {
+    return;
+  }
+  msg::TagCh2DecisionCancel message;
+  message.session_id = latest_tag_ch2_batch_->session_id;
+  message.batch_id = latest_tag_ch2_batch_->batch_id;
+  message.decision_id = core_->tag_ch2_active_decision_id();
+  message.reason = reason;
+  tag_ch2_decision_cancel_pub_->publish(message);
+  RCLCPP_WARN(this->get_logger(), "Published TAG_CH2 decision cancellation: %s", detail.c_str());
 }
 
 bool FrontierExplorerNode::frontierMapOptimizationEnabled() const

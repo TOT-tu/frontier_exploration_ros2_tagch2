@@ -118,6 +118,75 @@ TEST(ControlCoreSessionTests, StopExplorationSessionDisablesScheduling)
   EXPECT_EQ(frontier_search_calls, 0);
 }
 
+TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBoundResult)
+{
+  int request_calls = 0;
+  int dispatch_calls = 0;
+  FrontierSequence requested;
+  GoalDispatchRequest dispatched;
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{1'000'000'000};};
+  callbacks.get_current_pose = []() {return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));};
+  callbacks.wait_for_action_server = [](double) {return true;};
+  callbacks.frontier_search = [](const geometry_msgs::msg::Pose &, const OccupancyGrid2d &,
+    const OccupancyGrid2d &, const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.robot_map_cell = {1, 1};
+      result.frontiers = {make_frontier(2.0, 2.0, 10), make_frontier(3.0, 3.0, 8)};
+      return result;
+    };
+  callbacks.request_tag_ch2_decision = [&request_calls, &requested](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence & sequence) {
+      request_calls += 1; requested = sequence; return true;
+    };
+  callbacks.dispatch_goal_request = [&dispatch_calls, &dispatched](const GoalDispatchRequest & request) {
+      dispatch_calls += 1; dispatched = request;
+    };
+  FrontierExplorerCore core(params, callbacks);
+  core.map = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.costmap = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.try_send_next_goal();
+  EXPECT_EQ(request_calls, 1);
+  EXPECT_EQ(dispatch_calls, 0);
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  ASSERT_FALSE(requested.empty());
+  geometry_msgs::msg::PoseStamped selected;
+  selected.header.frame_id = "map";
+  selected.pose = make_pose(4.0, 4.0);
+  ASSERT_TRUE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "test"));
+  EXPECT_FALSE(core.tag_ch2_waiting_decision());
+  EXPECT_EQ(dispatch_calls, 1);
+  EXPECT_EQ(dispatched.goal_kind, "tag_ch2_refinement");
+  EXPECT_DOUBLE_EQ(dispatched.goal_pose.pose.position.x, 4.0);
+}
+
+TEST(ControlCoreSessionTests, TagCh2CancelInvalidatesPendingDecision)
+{
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{1'000'000'000};};
+  callbacks.get_current_pose = []() {return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));};
+  callbacks.frontier_search = [](const geometry_msgs::msg::Pose &, const OccupancyGrid2d &,
+    const OccupancyGrid2d &, const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result; result.frontiers = {make_frontier(2.0, 2.0, 10)}; return result;
+    };
+  callbacks.request_tag_ch2_decision = [](std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      return true;
+    };
+  FrontierExplorerCore core(params, callbacks);
+  core.map = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.costmap = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.try_send_next_goal();
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  core.cancel_tag_ch2_decision("stop");
+  EXPECT_FALSE(core.tag_ch2_waiting_decision());
+  geometry_msgs::msg::PoseStamped selected;
+  EXPECT_FALSE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "late"));
+}
+
 TEST(ControlCoreSessionTests, StartExplorationSessionResetsSessionState)
 {
   FrontierExplorerCoreCallbacks callbacks;

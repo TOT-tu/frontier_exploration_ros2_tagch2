@@ -128,6 +128,7 @@ struct FrontierExplorerCoreParams
   // TAG_CH2 read-only observation is opt-in and never feeds data back to selection.
   bool tag_ch2_candidate_export_enabled{false};
   std::string tag_ch2_candidate_export_session_id{"UNSPECIFIED"};
+  std::string tag_ch2_decision_mode{"original_mrtsp"};
 };
 
 // Host callbacks injected by the node wrapper (time, TF pose, action transport, logging).
@@ -142,6 +143,7 @@ struct FrontierExplorerCoreCallbacks
   std::function<void(const geometry_msgs::msg::PoseStamped &)> publish_selected_frontier_pose;
   std::function<void(const nav_msgs::msg::OccupancyGrid &)> publish_optimized_map;
   std::function<void(const FrontierDecisionBatchObservation &)> publish_candidate_batch;
+  std::function<bool(std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &)> request_tag_ch2_decision;
   // Completion hook lets the ROS-facing node trigger optional post-completion side effects.
   std::function<void()> on_exploration_complete;
   std::function<bool()> debug_outputs_enabled;
@@ -182,6 +184,12 @@ public:
     const geometry_msgs::msg::Pose & current_pose) const;
 
   void try_send_next_goal();
+
+  bool accept_tag_ch2_decision(
+    std::uint64_t decision_id, std::uint32_t source_index,
+    const geometry_msgs::msg::PoseStamped & goal_pose,
+    const std::string & status, const std::string & reason);
+  void cancel_tag_ch2_decision(const std::string & reason);
 
   std::pair<double, double> frontier_position(const FrontierLike & frontier) const;
   std::pair<double, double> frontier_reference_point(const FrontierLike & frontier) const;
@@ -344,6 +352,9 @@ public:
     return frontier_suppression_ ? frontier_suppression_->attempt_count() : 0U;
   }
 
+  bool tag_ch2_waiting_decision() const {return tag_ch2_waiting_decision_;}
+  std::uint64_t tag_ch2_active_decision_id() const {return tag_ch2_active_decision_id_;}
+
   std::size_t suppressed_region_count() const
   {
     return frontier_suppression_ ? frontier_suppression_->region_count() : 0U;
@@ -461,6 +472,10 @@ public:
 
   // Monotonic only within tag_ch2_candidate_export_session_id.
   std::uint64_t candidate_export_next_batch_id{1U};
+  bool tag_ch2_waiting_decision_{false};
+  std::uint64_t tag_ch2_decision_sequence_{0U};
+  std::uint64_t tag_ch2_active_decision_id_{0U};
+  FrontierSequence tag_ch2_pending_frontier_sequence_;
 
   // Shutdown guard for callbacks racing during teardown.
   bool shutdown_requested{false};

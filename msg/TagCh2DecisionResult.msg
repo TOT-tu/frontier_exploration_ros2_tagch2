@@ -1,0 +1,16 @@
+uint8 STATUS_ONLINE_SELECTED=1
+uint8 STATUS_FALLBACK_SELECTED=2
+uint8 STATUS_NO_VALID_DECISION=3
+uint8 STATUS_RESTART_REQUIRED=4
+uint8 STATUS_QUERY_CLEANUP_UNCONFIRMED=5
+string session_id
+uint64 decision_id
+uint64 batch_id
+uint8 status
+string reason
+uint32 selected_source_index
+geometry_msgs/PoseStamped selected_goal
+uint32[] selected_sequence
+uint64 matrix_revision
+uint64 submitted_queries
+bool query_cleanup_confirmed

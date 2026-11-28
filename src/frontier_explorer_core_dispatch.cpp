@@ -41,7 +41,7 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
-  if (goal_in_progress || !map.has_value() || !costmap.has_value()) {
+  if (goal_in_progress || tag_ch2_waiting_decision_ || !map.has_value() || !costmap.has_value()) {
     // Cannot dispatch a new goal while one is active, or before required maps arrive.
     return;
   }
@@ -186,11 +186,55 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" && callbacks.request_tag_ch2_decision) {
+    const auto decision_id = ++tag_ch2_decision_sequence_;
+    if (callbacks.request_tag_ch2_decision(decision_id, *current_pose, frontier_sequence)) {
+      tag_ch2_waiting_decision_ = true;
+      tag_ch2_active_decision_id_ = decision_id;
+      tag_ch2_pending_frontier_sequence_ = frontier_sequence;
+      callbacks.log_info("TAG_CH2 decision requested; original MRTSP dispatch is suspended");
+      return;
+    }
+    callbacks.log_warn("TAG_CH2 decision request was not accepted; retaining safe idle state");
+    return;
+  }
+
   send_frontier_goal(
     frontier_sequence,
     *current_pose,
     "Sending frontier goal (" + selection.mode + "): " + describe_frontier(frontier_sequence.front()),
     escape_mode_active);
+}
+
+bool FrontierExplorerCore::accept_tag_ch2_decision(
+  std::uint64_t decision_id, std::uint32_t source_index,
+  const geometry_msgs::msg::PoseStamped & goal_pose,
+  const std::string & status, const std::string & reason)
+{
+  if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
+    decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
+    source_index >= tag_ch2_pending_frontier_sequence_.size() ||
+    (status != "ONLINE_SELECTED" && status != "FALLBACK_SELECTED"))
+  {
+    callbacks.log_warn("Rejected TAG_CH2 decision result: identity, lifecycle, or status invalid");
+    return false;
+  }
+  const auto frontier = tag_ch2_pending_frontier_sequence_[source_index];
+  tag_ch2_waiting_decision_ = false;
+  tag_ch2_active_decision_id_ = 0U;
+  tag_ch2_pending_frontier_sequence_.clear();
+  return send_pose_goal(
+    goal_pose, "tag_ch2_refinement", frontier, {},
+    "Sending TAG_CH2 decision goal (" + status + "): " + reason);
+}
+
+void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
+{
+  if (!tag_ch2_waiting_decision_) {return;}
+  tag_ch2_waiting_decision_ = false;
+  tag_ch2_active_decision_id_ = 0U;
+  tag_ch2_pending_frontier_sequence_.clear();
+  callbacks.log_warn("TAG_CH2 decision cancelled: " + reason);
 }
 
 void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
@@ -207,6 +251,9 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   cancel_request_in_progress = false;
   pending_cancel_reason.reset();
   pending_frontier_sequence.clear();
+  tag_ch2_waiting_decision_ = false;
+  tag_ch2_active_decision_id_ = 0U;
+  tag_ch2_pending_frontier_sequence_.clear();
   pending_frontier_selection_mode.clear();
   pending_frontier_dispatch_context.clear();
   active_goal_blocked_reason.reset();

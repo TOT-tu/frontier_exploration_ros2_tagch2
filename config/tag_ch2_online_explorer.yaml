@@ -1,0 +1,22 @@
+frontier_explorer:
+  ros__parameters:
+    use_sim_time: true
+    autostart: false
+    control_service_enabled: true
+    map_topic: /map
+    costmap_topic: /global_costmap/costmap
+    local_costmap_topic: /local_costmap/costmap
+    navigate_to_pose_action_name: navigate_to_pose
+    global_frame: map
+    robot_base_frame: base_footprint
+    frontier_map_optimization_enabled: true
+    escape_enabled: false
+    goal_preemption_enabled: false
+    post_goal_settle_enabled: true
+    tag_ch2_candidate_export_enabled: true
+    tag_ch2_candidate_export_topic: /explore/tag_ch2/frontier_batch
+    tag_ch2_candidate_export_qos_depth: 10
+    tag_ch2_decision_mode: tag_ch2_refinement
+    map_qos_durability: transient_local
+    map_qos_autodetect_on_startup: false
+    costmap_qos_reliability: reliable

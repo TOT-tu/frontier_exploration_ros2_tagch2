@@ -27,6 +27,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/TagCh2FrontierCandidate.msg"
   "msg/TagCh2FrontierExportParameters.msg"
   "msg/TagCh2FrontierBatch.msg"
+  "msg/TagCh2DecisionRequest.msg"
+  "msg/TagCh2DecisionResult.msg"
+  "msg/TagCh2DecisionCancel.msg"
   "srv/ControlExploration.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
