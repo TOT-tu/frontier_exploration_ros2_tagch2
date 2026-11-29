@@ -15,3 +15,8 @@ uint32[] selected_sequence
 uint64 matrix_revision
 uint64 submitted_queries
 bool query_cleanup_confirmed
+bool baseline_fallback
+bool baseline_output_eligible
+bool baseline_raw_cost_changed
+string baseline_rejection_reason
+bool recoverable_raw_cost_change

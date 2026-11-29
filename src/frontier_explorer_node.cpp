@@ -1478,6 +1478,11 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
+    if (message->baseline_fallback) {
+      core_->cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");
+      core_->stop_exploration_session("BASELINE_FALLBACK_FAILED");
+      return;
+    }
     // Only explicit machine-readable recovery categories may reopen a
     // decision.  A terminal stage such as DECISION_CURRENCY_CHECK is not a
     // reason by itself and must not be recovered by substring matching.
@@ -1493,7 +1498,10 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       [message](std::string_view prefix) {
         return message->reason.rfind(prefix, 0) == 0;
       });
-    const bool recoverable = message->query_cleanup_confirmed && recoverable_reason;
+    const bool recoverable = message->query_cleanup_confirmed && recoverable_reason &&
+      (message->recoverable_raw_cost_change ||
+      message->reason.rfind("PREPARATION_TIMEOUT", 0) == 0 ||
+      message->reason.rfind("INITIAL_FREEZE_PREPARATION_TIMEOUT", 0) == 0);
     if (!recoverable) {
       core_->cancel_tag_ch2_decision(message->reason);
       if (!message->query_cleanup_confirmed) {
@@ -1501,7 +1509,8 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       }
       return;
     }
-    if (params_.tag_ch2_baseline_fallback_enabled && core_->tag_ch2_baseline_fallback_available()) {
+    if (params_.tag_ch2_baseline_fallback_enabled && core_->tag_ch2_baseline_fallback_available() &&
+      message->recoverable_raw_cost_change) {
       core_->request_tag_ch2_baseline_fallback();
     }
     core_->set_tag_ch2_recovery_waiting(true);

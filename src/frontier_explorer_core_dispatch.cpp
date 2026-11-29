@@ -246,6 +246,19 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
     cancel_tag_ch2_decision("BASELINE_GOAL_VALIDITY_FAILED");
     return false;
   }
+  if (baseline_result) {
+    const std::pair<double, double> goal{goal_pose.pose.position.x, goal_pose.pose.position.y};
+    const auto global_cost = world_point_cost(costmap, goal);
+    const auto local_cost = world_point_cost(local_costmap, goal);
+    if (!global_cost.has_value() ||
+      (local_cost.has_value() && *local_cost >= params.occ_threshold) ||
+      *global_cost >= params.occ_threshold)
+    {
+      callbacks.log_warn("Rejected TAG_CH2 fallback goal: current goal is outside or blocked");
+      cancel_tag_ch2_decision("BASELINE_GOAL_BLOCKED");
+      return false;
+    }
+  }
   if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
     decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
     sequence_index >= tag_ch2_pending_frontier_sequence_.size() ||
@@ -1308,6 +1321,8 @@ void FrontierExplorerCore::get_result_callback(
     // request or receiving a goal handle does not reset its local budget.
     tag_ch2_navigation_opportunity_active_ = false;
     tag_ch2_decision_attempt_count_ = 0U;
+    tag_ch2_baseline_fallback_pending_ = false;
+    tag_ch2_baseline_fallback_used_ = false;
   }
   clear_active_goal_state();
 
