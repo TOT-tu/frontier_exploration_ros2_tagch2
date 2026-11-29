@@ -203,6 +203,9 @@ public:
     const geometry_msgs::msg::Pose & current_pose) const;
 
   void try_send_next_goal();
+  // Recovery gate shared by every scheduler source (map/costmap/timer).
+  // While set, no new decision or navigation goal may be requested.
+  void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting;}
 
   bool accept_tag_ch2_decision(
     std::uint64_t decision_id, std::uint32_t sequence_index,
@@ -494,6 +497,7 @@ public:
   // Monotonic only within tag_ch2_candidate_export_session_id.
   std::uint64_t candidate_export_next_batch_id{1U};
   bool tag_ch2_waiting_decision_{false};
+  bool tag_ch2_recovery_waiting_{false};
   std::uint64_t tag_ch2_decision_sequence_{0U};
   std::uint64_t tag_ch2_active_decision_id_{0U};
   FrontierSequence tag_ch2_pending_frontier_sequence_;

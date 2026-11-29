@@ -41,7 +41,8 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
-  if (goal_in_progress || tag_ch2_waiting_decision_ || !map.has_value() || !costmap.has_value()) {
+  if (goal_in_progress || tag_ch2_waiting_decision_ || tag_ch2_recovery_waiting_ ||
+    !map.has_value() || !costmap.has_value()) {
     // Cannot dispatch a new goal while one is active, or before required maps arrive.
     return;
   }

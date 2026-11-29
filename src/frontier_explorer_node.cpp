@@ -36,6 +36,7 @@ limitations under the License.
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <visualization_msgs/msg/marker.hpp>
@@ -726,6 +727,7 @@ void FrontierExplorerNode::ensureWatchdogTimer()
 void FrontierExplorerNode::enterColdIdle()
 {
   runtime_state_ = RuntimeState::COLD_IDLE;
+  if (core_) {core_->set_tag_ch2_recovery_waiting(false);}
   map_sub_.reset();
   costmap_sub_.reset();
   local_costmap_sub_.reset();
@@ -834,6 +836,7 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
     tag_ch2_recovery_timer_->cancel();
     tag_ch2_recovery_timer_.reset();
   }
+  core_->set_tag_ch2_recovery_waiting(false);
   pending_quit_after_stop_ = quit_after_stop;
   publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
   core_->stop_exploration_session(reason);
@@ -1469,11 +1472,22 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
-    const bool recoverable = message->query_cleanup_confirmed &&
-      (message->reason.find("INITIAL_CURRENCY_NOT_CURRENT") != std::string::npos ||
-      message->reason.find("PREPARATION_TIMEOUT") != std::string::npos ||
-      message->reason.find("DECISION_CURRENCY_CHECK") != std::string::npos ||
-      message->reason.find("RAW_COST") != std::string::npos);
+    // Only explicit machine-readable recovery categories may reopen a
+    // decision.  A terminal stage such as DECISION_CURRENCY_CHECK is not a
+    // reason by itself and must not be recovered by substring matching.
+    constexpr std::string_view recoverable_prefixes[] = {
+      "INITIAL_FREEZE_TRANSIENT_INVALIDATION",
+      "INITIAL_CURRENCY_NOT_CURRENT",
+      "INITIAL_FREEZE_PREPARATION_TIMEOUT",
+      "PREPARATION_TIMEOUT",
+      "RAW_COST_CONTENT_CHANGED",
+      "RECOVERABLE_PLANNING_FAILURE"};
+    const bool recoverable_reason = std::any_of(
+      std::begin(recoverable_prefixes), std::end(recoverable_prefixes),
+      [message](std::string_view prefix) {
+        return message->reason.rfind(prefix, 0) == 0;
+      });
+    const bool recoverable = message->query_cleanup_confirmed && recoverable_reason;
     if (!recoverable) {
       core_->cancel_tag_ch2_decision(message->reason);
       if (!message->query_cleanup_confirmed) {
@@ -1481,12 +1495,16 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       }
       return;
     }
+    core_->set_tag_ch2_recovery_waiting(true);
     core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
     if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
     tag_ch2_recovery_timer_ = this->create_wall_timer(
       std::chrono::milliseconds(200), [this]() {
         if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-        if (core_ && runtime_state_ == RuntimeState::RUNNING) {core_->try_send_next_goal();}
+        if (core_ && runtime_state_ == RuntimeState::RUNNING) {
+          core_->set_tag_ch2_recovery_waiting(false);
+          core_->try_send_next_goal();
+        }
       });
     return;
   }
