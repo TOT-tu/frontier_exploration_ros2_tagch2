@@ -87,6 +87,16 @@ public:
     return node.core_->goal_in_progress;
   }
 
+  static void request_baseline_fallback(FrontierExplorerNode & node)
+  {
+    node.core_->request_tag_ch2_baseline_fallback();
+  }
+
+  static bool baseline_fallback_available(const FrontierExplorerNode & node)
+  {
+    return node.core_->tag_ch2_baseline_fallback_available();
+  }
+
   static std::string goal_uuid(const FrontierExplorerNode & node, int dispatch_id)
   {
     const auto found = node.navigate_goal_uuid_by_dispatch_.find(dispatch_id);
@@ -549,7 +559,8 @@ protected:
   void create_node(
     bool autostart,
     bool control_service_enabled = true,
-    const std::string & decision_mode = "original_mrtsp")
+    const std::string & decision_mode = "original_mrtsp",
+    bool baseline_fallback_enabled = false)
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides({
@@ -558,6 +569,7 @@ protected:
       rclcpp::Parameter("completion_event_enabled", false),
       rclcpp::Parameter("frontier_suppression_enabled", false),
       rclcpp::Parameter("tag_ch2_decision_mode", decision_mode),
+      rclcpp::Parameter("tag_ch2_baseline_fallback_enabled", baseline_fallback_enabled),
     });
     node_ = std::make_shared<FrontierExplorerNode>(options);
     executor_->add_node(node_);
@@ -731,6 +743,34 @@ TEST_F(FrontierControlNodeTests, FakeNavigateActionBindsDecisionDispatchUuidAndT
   EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 2);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_EQ(FrontierExplorerNodeTestAccess::goal_uuid(*node_, 2), server_goal_uuids.back());
+}
+
+TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNavigationTerminal)
+{
+  using NavigateToPose = nav2_msgs::action::NavigateToPose;
+  using GoalHandle = rclcpp_action::ServerGoalHandle<NavigateToPose>;
+  auto server = rclcpp_action::create_server<NavigateToPose>(
+    helper_node_, "/navigate_to_pose",
+    [](const rclcpp_action::GoalUUID &, std::shared_ptr<const NavigateToPose::Goal>) {
+      return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+    },
+    [](const std::shared_ptr<GoalHandle>) {return rclcpp_action::CancelResponse::ACCEPT;},
+    [](const std::shared_ptr<GoalHandle> handle) {
+      handle->succeed(std::make_shared<NavigateToPose::Result>());
+    });
+  ASSERT_NE(server, nullptr);
+  create_node(false, true, "tag_ch2_refinement", true);
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 21U, make_frontier(2.0, 3.0, 10));
+  FrontierExplorerNodeTestAccess::request_baseline_fallback(*node_);
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
+  FrontierExplorerNodeTestAccess::receive(
+    *node_, make_tag_ch2_result(msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true, 21U));
+  ASSERT_TRUE(wait_for_condition([this]() {
+      return !FrontierExplorerNodeTestAccess::goal_in_progress(*node_);
+    }, std::chrono::milliseconds(3000)));
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
 }
 
 TEST(ControlCliParserTests, ParsesImmediateStart)
