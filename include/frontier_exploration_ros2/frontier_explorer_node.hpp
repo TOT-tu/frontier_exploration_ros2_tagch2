@@ -184,6 +184,7 @@ private:
   rclcpp::TimerBase::SharedPtr control_timer_;
   rclcpp::TimerBase::SharedPtr stop_completion_timer_;
   rclcpp::TimerBase::SharedPtr deferred_shutdown_timer_;
+  rclcpp::TimerBase::SharedPtr tag_ch2_recovery_timer_;
   std::optional<ScheduledControlRequest> scheduled_control_request_;
   bool pending_quit_after_stop_{false};
   bool quit_requested_{false};

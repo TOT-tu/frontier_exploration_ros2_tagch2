@@ -830,6 +830,10 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
   const std::string & reason)
 {
   ensureControlTimerCanceled();
+  if (tag_ch2_recovery_timer_) {
+    tag_ch2_recovery_timer_->cancel();
+    tag_ch2_recovery_timer_.reset();
+  }
   pending_quit_after_stop_ = quit_after_stop;
   publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
   core_->stop_exploration_session(reason);
@@ -1465,10 +1469,25 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
-    if (message->query_cleanup_confirmed) {
+    const bool recoverable = message->query_cleanup_confirmed &&
+      (message->reason.find("INITIAL_CURRENCY_NOT_CURRENT") != std::string::npos ||
+      message->reason.find("PREPARATION_TIMEOUT") != std::string::npos ||
+      message->reason.find("DECISION_CURRENCY_CHECK") != std::string::npos ||
+      message->reason.find("RAW_COST") != std::string::npos);
+    if (!recoverable) {
       core_->cancel_tag_ch2_decision(message->reason);
-      core_->try_send_next_goal();
+      if (!message->query_cleanup_confirmed) {
+        core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
+      }
+      return;
     }
+    core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
+    if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+    tag_ch2_recovery_timer_ = this->create_wall_timer(
+      std::chrono::milliseconds(200), [this]() {
+        if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+        if (core_ && runtime_state_ == RuntimeState::RUNNING) {core_->try_send_next_goal();}
+      });
     return;
   }
   const auto match = std::find_if(

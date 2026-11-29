@@ -196,11 +196,11 @@ void FrontierExplorerCore::try_send_next_goal()
       ++tag_ch2_navigation_opportunity_id_;
       tag_ch2_decision_attempt_count_ = 0U;
     }
-    if (tag_ch2_decision_attempt_count_ >= 2U) {
+    if (tag_ch2_decision_attempt_count_ >= 4U) {
       callbacks.log_warn(
         "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
-        " exhausted bounded decision attempts (REDECISION_EXHAUSTED)");
-      stop_exploration_session("REDECISION_EXHAUSTED");
+        " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED)");
+      stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED");
       return;
     }
     const auto decision_id = ++tag_ch2_decision_sequence_;
