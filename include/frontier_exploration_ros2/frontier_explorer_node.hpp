@@ -31,6 +31,7 @@ limitations under the License.
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -116,6 +117,7 @@ private:
     bool quit_after_stop);
   uint8_t controlState() const;
   std::string controlStateMessage() const;
+  void publishControlState(const std::string & reason);
   static int mapResultCodeToGoalStatus(rclcpp_action::ResultCode code);
 
   FrontierExplorerCoreParams params_;
@@ -154,6 +156,7 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Service<srv::ControlExploration>::SharedPtr control_service_;
   rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr completion_event_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr control_state_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr frontier_marker_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr selected_frontier_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr optimized_map_pub_;

@@ -21,6 +21,7 @@ limitations under the License.
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include <chrono>
 #include <iomanip>
@@ -825,6 +826,34 @@ TEST_F(FrontierControlNodeTests, StopServiceReturnsNodeToColdIdle)
   EXPECT_EQ(response->state, ControlExploration::Request::STATE_IDLE);
 
   ASSERT_TRUE(wait_for_condition([this]() { return !node_->hasActiveExplorationSubscriptions(); }));
+}
+
+TEST_F(FrontierControlNodeTests, ControlStateTopicConfirmsApplicationStopBeforeCleanup)
+{
+  std::vector<std::string> states;
+  auto subscription = helper_node_->create_subscription<std_msgs::msg::String>(
+    "/explore/control_state", rclcpp::QoS(1).reliable().transient_local(),
+    [&states](std_msgs::msg::String::ConstSharedPtr message) {
+      states.push_back(message->data);
+    });
+  create_node(false);
+  const auto start = call_control_service(ControlExploration::Request::ACTION_START);
+  ASSERT_NE(start, nullptr);
+  ASSERT_TRUE(start->accepted);
+  ASSERT_TRUE(wait_for_condition([&states]() {
+    return !states.empty() && states.back().find("\"state\":\"running\"") != std::string::npos;
+  }));
+
+  const auto stop = call_control_service(ControlExploration::Request::ACTION_STOP);
+  ASSERT_NE(stop, nullptr);
+  ASSERT_TRUE(stop->accepted);
+  EXPECT_FALSE(stop->scheduled);
+  ASSERT_TRUE(wait_for_condition([&states]() {
+    return !states.empty() && states.back().find("\"state\":\"idle\"") != std::string::npos;
+  }));
+  ASSERT_FALSE(states.empty());
+  EXPECT_NE(states.back().find("idle_after_stop"), std::string::npos);
+  EXPECT_TRUE(wait_for_condition([this]() { return !node_->hasActiveExplorationSubscriptions(); }));
 }
 
 TEST_F(FrontierControlNodeTests, DelayedStopKeepsRunningUntilDeadline)

@@ -363,6 +363,11 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       });
   }
   if (control_service_enabled_) {
+    auto state_qos = rclcpp::QoS(rclcpp::KeepLast(1));
+    state_qos.reliable();
+    state_qos.transient_local();
+    control_state_pub_ = this->create_publisher<std_msgs::msg::String>(
+      "/explore/control_state", state_qos);
     control_service_ = this->create_service<srv::ControlExploration>(
       "control_exploration",
       std::bind(
@@ -374,6 +379,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       this->get_logger(),
       "Control service ready: '%s'",
       control_service_->get_service_name());
+    publishControlState("constructor");
   } else {
     RCLCPP_INFO(this->get_logger(), "Control service is disabled by configuration");
   }
@@ -646,6 +652,7 @@ void FrontierExplorerNode::startExplorationRuntime()
   ensureDeferredShutdownTimerCanceled();
   ensureStopCompletionTimerCanceled();
   core_->start_exploration_session();
+  publishControlState("start");
 
   if (params_.frontier_suppression_enabled) {
     suppression_activation_logged_ = false;
@@ -828,6 +835,7 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
   core_->stop_exploration_session(reason);
   publishFrontierMarkers({});
   enterColdIdle();
+  publishControlState("idle_after_stop_request");
 
   if (core_->ready_for_shutdown()) {
     if (pending_quit_after_stop_) {
@@ -840,6 +848,7 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
   }
 
   runtime_state_ = RuntimeState::STOPPING;
+  publishControlState(reason);
   stop_completion_timer_ = this->create_wall_timer(
     std::chrono::milliseconds(50),
     std::bind(&FrontierExplorerNode::stopCompletionPollCallback, this));
@@ -1006,6 +1015,7 @@ void FrontierExplorerNode::stopCompletionPollCallback()
   }
 
   runtime_state_ = RuntimeState::COLD_IDLE;
+  publishControlState("idle_after_stop");
 }
 
 void FrontierExplorerNode::deferredShutdownCallback()
@@ -1013,6 +1023,20 @@ void FrontierExplorerNode::deferredShutdownCallback()
   ensureDeferredShutdownTimerCanceled();
   runtime_state_ = RuntimeState::SHUTDOWN_PENDING;
   quit_requested_ = true;
+  publishControlState("shutdown_pending");
+}
+
+void FrontierExplorerNode::publishControlState(const std::string & reason)
+{
+  if (!control_state_pub_) {
+    return;
+  }
+  std_msgs::msg::String message;
+  message.data = std::string("{\"state\":\"") + controlStateMessage() +
+    "\",\"state_code\":" + std::to_string(controlState()) +
+    ",\"reason\":\"" + reason + "\"}";
+  control_state_pub_->publish(message);
+  RCLCPP_INFO(this->get_logger(), "CONTROL_STATE %s", message.data.c_str());
 }
 
 void FrontierExplorerNode::mapAutodetectTimeoutCallback()
