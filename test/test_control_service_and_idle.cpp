@@ -368,11 +368,19 @@ TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChan
   core.try_send_next_goal();
   ASSERT_TRUE(core.tag_ch2_waiting_decision());
   core.cancel_tag_ch2_decision("second invalid decision");
-  // A changed decision/batch identity is represented by the next scheduler
-  // invocation; it must not create a third request for the same opportunity.
+  // Recovery keeps the same navigation opportunity and permits bounded
+  // replacement decisions; changing batch identity must not reset the count.
   core.try_send_next_goal();
-  EXPECT_EQ(request_calls, 2);
-  EXPECT_FALSE(core.tag_ch2_waiting_decision());
+  EXPECT_EQ(request_calls, 3);
+  EXPECT_TRUE(core.tag_ch2_waiting_decision());
+  core.cancel_tag_ch2_decision("third invalid decision");
+  core.try_send_next_goal();
+  EXPECT_EQ(request_calls, 4);
+  EXPECT_TRUE(core.tag_ch2_waiting_decision());
+  core.cancel_tag_ch2_decision("fourth invalid decision");
+  core.try_send_next_goal();
+  EXPECT_EQ(request_calls, 4);
+  EXPECT_FALSE(core.exploration_enabled);
 }
 
 TEST(ControlCoreSessionTests, StartExplorationSessionResetsSessionState)
