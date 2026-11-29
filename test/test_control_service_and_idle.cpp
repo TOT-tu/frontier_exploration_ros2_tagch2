@@ -97,6 +97,11 @@ public:
     return node.core_->tag_ch2_baseline_fallback_available();
   }
 
+  static bool baseline_fallback_pending(const FrontierExplorerNode & node)
+  {
+    return node.core_->tag_ch2_baseline_fallback_pending();
+  }
+
   static std::string goal_uuid(const FrontierExplorerNode & node, int dispatch_id)
   {
     const auto found = node.navigate_goal_uuid_by_dispatch_.find(dispatch_id);
@@ -657,6 +662,36 @@ TEST_F(FrontierControlNodeTests, CurrentUnconfirmedTagCh2ResultsSafetyBlockProdu
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
   }
+}
+
+TEST_F(FrontierControlNodeTests, BaselineModeRequiresExplicitRawOnlyQualification)
+{
+  create_node(false, true, "tag_ch2_refinement", true);
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 31U, make_frontier(2.0, 3.0, 10));
+  auto timeout = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 31U);
+  timeout.reason = "PREPARATION_TIMEOUT";
+  FrontierExplorerNodeTestAccess::receive(*node_, timeout);
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+
+}
+
+TEST_F(FrontierControlNodeTests, RawOnlyQualificationSelectsBaselineRequestMode)
+{
+  create_node(false, true, "tag_ch2_refinement", true);
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 32U, make_frontier(2.0, 3.0, 10));
+  auto raw_only = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 32U);
+  raw_only.reason = "HARD_INVALIDATION:INITIAL_FREEZE_ACQUIRE:RECOVERABLE_RAW_COST_CHANGE";
+  raw_only.recoverable_raw_cost_change = true;
+  FrontierExplorerNodeTestAccess::receive(*node_, raw_only);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
 }
 
 TEST_F(FrontierControlNodeTests, StaleUnconfirmedTagCh2ResultDoesNotBlockCurrentDecision)
