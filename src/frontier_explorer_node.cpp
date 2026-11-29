@@ -1493,7 +1493,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       "PREPARATION_TIMEOUT",
       "RAW_COST_CONTENT_CHANGED",
       "RECOVERABLE_PLANNING_FAILURE"};
-    const bool recoverable_reason = std::any_of(
+    const bool recoverable_reason = message->recoverable_raw_cost_change || std::any_of(
       std::begin(recoverable_prefixes), std::end(recoverable_prefixes),
       [message](std::string_view prefix) {
         return message->reason.rfind(prefix, 0) == 0;
