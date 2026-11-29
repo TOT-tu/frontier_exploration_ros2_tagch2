@@ -178,6 +178,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("completion_event_topic", "exploration_complete");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
+  this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
   this->declare_parameter<int>("tag_ch2_candidate_export_qos_depth", 10);
@@ -288,6 +289,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   }
   params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
   params_.tag_ch2_decision_mode = this->get_parameter("tag_ch2_decision_mode").as_string();
+  params_.tag_ch2_baseline_fallback_enabled = this->get_parameter(
+    "tag_ch2_baseline_fallback_enabled").as_bool();
   if (params_.tag_ch2_decision_mode != "original_mrtsp" &&
     params_.tag_ch2_decision_mode != "tag_ch2_refinement") {
     throw std::invalid_argument("tag_ch2_decision_mode must be original_mrtsp or tag_ch2_refinement");
@@ -1445,6 +1448,9 @@ bool FrontierExplorerNode::requestTagCh2Decision(
     }
     request.source_indices.push_back(*matched);
   }
+  request.request_mode = core_ && core_->tag_ch2_baseline_fallback_pending() ?
+    msg::TagCh2DecisionRequest::REQUEST_MODE_BASELINE_FALLBACK :
+    msg::TagCh2DecisionRequest::REQUEST_MODE_REFINEMENT;
   tag_ch2_decision_request_pub_->publish(request);
   ++tag_ch2_decision_request_count_;
   return true;
@@ -1494,6 +1500,9 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
         core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
       }
       return;
+    }
+    if (params_.tag_ch2_baseline_fallback_enabled && core_->tag_ch2_baseline_fallback_available()) {
+      core_->request_tag_ch2_baseline_fallback();
     }
     core_->set_tag_ch2_recovery_waiting(true);
     core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);

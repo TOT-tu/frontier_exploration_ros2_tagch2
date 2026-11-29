@@ -148,6 +148,7 @@ struct FrontierExplorerCoreParams
   bool tag_ch2_candidate_export_enabled{false};
   std::string tag_ch2_candidate_export_session_id{"UNSPECIFIED"};
   std::string tag_ch2_decision_mode{"original_mrtsp"};
+  bool tag_ch2_baseline_fallback_enabled{false};
 };
 
 // Host callbacks injected by the node wrapper (time, TF pose, action transport, logging).
@@ -206,6 +207,13 @@ public:
   // Recovery gate shared by every scheduler source (map/costmap/timer).
   // While set, no new decision or navigation goal may be requested.
   void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting;}
+  void request_tag_ch2_baseline_fallback() {tag_ch2_baseline_fallback_pending_ = true;}
+  bool tag_ch2_baseline_fallback_pending() const {return tag_ch2_baseline_fallback_pending_;}
+  bool tag_ch2_baseline_fallback_available() const
+  {
+    return params.tag_ch2_baseline_fallback_enabled &&
+      !tag_ch2_baseline_fallback_pending_ && !tag_ch2_baseline_fallback_used_;
+  }
 
   bool accept_tag_ch2_decision(
     std::uint64_t decision_id, std::uint32_t sequence_index,
@@ -498,6 +506,8 @@ public:
   std::uint64_t candidate_export_next_batch_id{1U};
   bool tag_ch2_waiting_decision_{false};
   bool tag_ch2_recovery_waiting_{false};
+  bool tag_ch2_baseline_fallback_pending_{false};
+  bool tag_ch2_baseline_fallback_used_{false};
   std::uint64_t tag_ch2_decision_sequence_{0U};
   std::uint64_t tag_ch2_active_decision_id_{0U};
   FrontierSequence tag_ch2_pending_frontier_sequence_;

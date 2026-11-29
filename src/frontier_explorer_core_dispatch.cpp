@@ -197,7 +197,10 @@ void FrontierExplorerCore::try_send_next_goal()
       ++tag_ch2_navigation_opportunity_id_;
       tag_ch2_decision_attempt_count_ = 0U;
     }
-    if (tag_ch2_decision_attempt_count_ >= 4U) {
+    const bool baseline_fallback = params.tag_ch2_baseline_fallback_enabled &&
+      tag_ch2_baseline_fallback_pending_;
+    const std::size_t max_attempts = params.tag_ch2_baseline_fallback_enabled ? 2U : 4U;
+    if (tag_ch2_decision_attempt_count_ >= max_attempts) {
       callbacks.log_warn(
         "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
         " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED)");
@@ -207,6 +210,10 @@ void FrontierExplorerCore::try_send_next_goal()
     const auto decision_id = ++tag_ch2_decision_sequence_;
     if (callbacks.request_tag_ch2_decision(decision_id, *current_pose, frontier_sequence)) {
       ++tag_ch2_decision_attempt_count_;
+      if (baseline_fallback) {
+        tag_ch2_baseline_fallback_pending_ = false;
+        tag_ch2_baseline_fallback_used_ = true;
+      }
       tag_ch2_waiting_decision_ = true;
       tag_ch2_active_decision_id_ = decision_id;
       tag_ch2_pending_frontier_sequence_ = frontier_sequence;
@@ -231,6 +238,14 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   const std::string & session_id, std::uint64_t batch_id,
   std::uint32_t selected_source_index)
 {
+  const bool baseline_result = status == "FALLBACK_SELECTED";
+  if (baseline_result &&
+    (!std::isfinite(goal_pose.pose.position.x) || !std::isfinite(goal_pose.pose.position.y) ||
+    goal_pose.header.frame_id.empty() || !map.has_value() || !costmap.has_value())) {
+    callbacks.log_warn("Rejected TAG_CH2 goal: current goal/map/costmap validity gate failed");
+    cancel_tag_ch2_decision("BASELINE_GOAL_VALIDITY_FAILED");
+    return false;
+  }
   if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
     decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
     sequence_index >= tag_ch2_pending_frontier_sequence_.size() ||
@@ -286,6 +301,8 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_decision_attempt_count_ = 0U;
+  tag_ch2_baseline_fallback_pending_ = false;
+  tag_ch2_baseline_fallback_used_ = false;
   tag_ch2_navigation_opportunity_active_ = false;
   pending_tag_ch2_dispatch_context_.reset();
   pending_frontier_selection_mode.clear();

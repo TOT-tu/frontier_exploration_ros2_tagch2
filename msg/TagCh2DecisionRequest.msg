@@ -7,3 +7,6 @@ geometry_msgs/Pose robot_pose
 TagCh2FrontierBatch batch
 TagCh2FrontierCandidate[] candidates
 uint32[] source_indices
+uint8 REQUEST_MODE_REFINEMENT=0
+uint8 REQUEST_MODE_BASELINE_FALLBACK=1
+uint8 request_mode

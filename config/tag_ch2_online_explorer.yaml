@@ -17,6 +17,7 @@ frontier_explorer:
     tag_ch2_candidate_export_topic: /explore/tag_ch2/frontier_batch
     tag_ch2_candidate_export_qos_depth: 10
     tag_ch2_decision_mode: tag_ch2_refinement
+    tag_ch2_baseline_fallback_enabled: true
     map_qos_durability: transient_local
     map_qos_autodetect_on_startup: false
     costmap_qos_reliability: reliable
