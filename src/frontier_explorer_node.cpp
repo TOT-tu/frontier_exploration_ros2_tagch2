@@ -834,10 +834,10 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
   publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
   core_->stop_exploration_session(reason);
   publishFrontierMarkers({});
-  enterColdIdle();
-  publishControlState("idle_after_stop_request");
 
   if (core_->ready_for_shutdown()) {
+    enterColdIdle();
+    publishControlState("idle_after_stop_request");
     if (pending_quit_after_stop_) {
       runtime_state_ = RuntimeState::SHUTDOWN_PENDING;
       deferred_shutdown_timer_ = this->create_wall_timer(
@@ -1006,6 +1006,7 @@ void FrontierExplorerNode::stopCompletionPollCallback()
   }
 
   ensureStopCompletionTimerCanceled();
+  enterColdIdle();
   if (pending_quit_after_stop_) {
     runtime_state_ = RuntimeState::SHUTDOWN_PENDING;
     deferred_shutdown_timer_ = this->create_wall_timer(
