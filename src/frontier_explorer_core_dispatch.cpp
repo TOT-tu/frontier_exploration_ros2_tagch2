@@ -1257,6 +1257,7 @@ void FrontierExplorerCore::get_result_callback(
     if (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED && goal_kind == "return_to_start") {
       // Return path uses dedicated completion latch consumed by scheduler.
       return_to_start_completed = true;
+      callbacks.on_return_to_start_succeeded(dispatch_id);
       callbacks.log_info("Returned to start pose");
     } else if (
       status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED &&

@@ -75,6 +75,17 @@ std::string goal_uuid_string(
   return out.str();
 }
 
+std::string json_escape(const std::string & value)
+{
+  std::string escaped;
+  escaped.reserve(value.size());
+  for (const char character : value) {
+    if (character == '\\' || character == '"') {escaped.push_back('\\');}
+    escaped.push_back(character);
+  }
+  return escaped;
+}
+
 // Adapts Nav2 goal handle API to the core's transport-agnostic interface.
 class NavigateGoalHandleAdapter : public GoalHandleInterface
 {
@@ -176,6 +187,9 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<int>("frontier_suppression_max_regions", 64);
   this->declare_parameter<bool>("completion_event_enabled", false);
   this->declare_parameter<std::string>("completion_event_topic", "exploration_complete");
+  this->declare_parameter<bool>("episode_boundary_observation_enabled", false);
+  this->declare_parameter<std::string>("episode_boundary_episode_id", "");
+  this->declare_parameter<std::string>("episode_boundary_event_topic", "/explore/episode_boundary_event");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
   this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
@@ -303,6 +317,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     throw std::runtime_error(
             "completion_event_topic must be set when completion_event_enabled=true");
   }
+  episode_observation_enabled_ = this->get_parameter(
+    "episode_boundary_observation_enabled").as_bool();
+  episode_observation_id_ = this->get_parameter("episode_boundary_episode_id").as_string();
+  if (episode_observation_enabled_ && episode_observation_id_.empty()) {
+    throw std::runtime_error(
+            "episode_boundary_episode_id must be set when observation is enabled");
+  }
   // At this point, params_ contains only behavior parameters; QoS is parsed separately below.
 
   try {
@@ -337,6 +358,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     completion_event_pub_ = this->create_publisher<std_msgs::msg::Empty>(
       completion_event_config_.topic,
       completion_qos);
+  }
+  if (episode_observation_enabled_) {
+    auto event_qos = rclcpp::QoS(rclcpp::KeepLast(32));
+    event_qos.reliable();
+    event_qos.transient_local();
+    episode_boundary_event_pub_ = this->create_publisher<std_msgs::msg::String>(
+      this->get_parameter("episode_boundary_event_topic").as_string(), event_qos);
   }
   frontier_marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
     params_.frontier_marker_topic,
@@ -423,6 +451,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   callbacks.on_exploration_complete = [this]() {
       this->publishCompletionEvent();
     };
+  callbacks.on_return_to_start_succeeded = [this](int dispatch_id) {
+    const auto it = navigate_goal_uuid_by_dispatch_.find(dispatch_id);
+    publishEpisodeBoundaryEvent(
+      "RETURN_SUCCEEDED", dispatch_id,
+      it == navigate_goal_uuid_by_dispatch_.end() ? "" : it->second,
+      action_msgs::msg::GoalStatus::STATUS_SUCCEEDED);
+  };
   callbacks.debug_outputs_enabled = [this]() {
       return this->debugOutputsEnabled();
     };
@@ -650,6 +685,8 @@ bool FrontierExplorerNode::maybeFinalizeMapProcessingRateEstimate()
 void FrontierExplorerNode::startExplorationRuntime()
 {
   completion_event_published_ = false;
+  episode_frontier_exhausted_published_ = false;
+  episode_event_seq_ = 0U;
   pending_quit_after_stop_ = false;
   quit_requested_ = false;
   runtime_state_ = RuntimeState::RUNNING;
@@ -657,6 +694,7 @@ void FrontierExplorerNode::startExplorationRuntime()
   ensureStopCompletionTimerCanceled();
   core_->start_exploration_session();
   publishControlState("start");
+  publishEpisodeBoundaryEvent("EXPLORATION_STARTED");
 
   if (params_.frontier_suppression_enabled) {
     suppression_activation_logged_ = false;
@@ -1294,6 +1332,49 @@ void FrontierExplorerNode::publishCompletionEvent()
     this->get_logger(),
     "Published exploration completion event on '%s'",
     completion_event_config_.topic.c_str());
+}
+
+void FrontierExplorerNode::publishEpisodeBoundaryEvent(
+  const std::string & event, std::optional<int> dispatch_id,
+  const std::string & goal_uuid, std::optional<int> terminal_status)
+{
+  if (!episode_observation_enabled_ || !episode_boundary_event_pub_) {
+    return;
+  }
+  const auto sim_time_ns = this->get_clock()->now().nanoseconds();
+  if (sim_time_ns <= 0) {
+    RCLCPP_WARN(this->get_logger(),
+      "Episode boundary event '%s' not published because ROS simulation time is not initialized",
+      event.c_str());
+    return;
+  }
+  std::ostringstream payload;
+  payload << "{\"schema\":\"tag_ch2_episode_boundary_event_v1\","
+    << "\"episode_id\":\"" << json_escape(episode_observation_id_) << "\","
+    << "\"event_seq\":" << (++episode_event_seq_) << ","
+    << "\"event\":\"" << json_escape(event) << "\","
+    << "\"clock_domain\":\"ROS_SIM_TIME\","
+    << "\"sim_time_ns\":" << sim_time_ns;
+  if (dispatch_id) {
+    payload << ",\"dispatch_id\":" << *dispatch_id;
+  } else {
+    payload << ",\"dispatch_id\":null";
+  }
+  if (!goal_uuid.empty()) {
+    payload << ",\"goal_uuid\":\"" << json_escape(goal_uuid) << "\"";
+  } else {
+    payload << ",\"goal_uuid\":null";
+  }
+  if (terminal_status) {
+    payload << ",\"terminal_status\":" << *terminal_status;
+  } else {
+    payload << ",\"terminal_status\":null";
+  }
+  payload << '}';
+  std_msgs::msg::String message;
+  message.data = payload.str();
+  episode_boundary_event_pub_->publish(message);
+  RCLCPP_INFO(this->get_logger(), "Published episode boundary event: %s", message.data.c_str());
 }
 
 std::optional<geometry_msgs::msg::Pose> FrontierExplorerNode::getCurrentPose()

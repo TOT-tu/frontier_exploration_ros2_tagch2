@@ -20,6 +20,9 @@ def _create_frontier_actions(context):
     map_qos_autodetect_on_startup = LaunchConfiguration("map_qos_autodetect_on_startup")
     map_qos_autodetect_timeout_s = LaunchConfiguration("map_qos_autodetect_timeout_s")
     costmap_qos_reliability = LaunchConfiguration("costmap_qos_reliability")
+    episode_boundary_observation_enabled = LaunchConfiguration("episode_boundary_observation_enabled")
+    episode_boundary_episode_id = LaunchConfiguration("episode_boundary_episode_id")
+    episode_boundary_event_topic = LaunchConfiguration("episode_boundary_event_topic")
     def as_bool(value: str) -> bool:
         lowered = value.strip().lower()
         if lowered in ("true", "1", "yes", "on"):
@@ -34,6 +37,9 @@ def _create_frontier_actions(context):
         "map_qos_autodetect_on_startup": map_qos_autodetect_on_startup,
         "map_qos_autodetect_timeout_s": map_qos_autodetect_timeout_s,
         "costmap_qos_reliability": costmap_qos_reliability,
+        "episode_boundary_observation_enabled": as_bool(episode_boundary_observation_enabled.perform(context)),
+        "episode_boundary_episode_id": episode_boundary_episode_id,
+        "episode_boundary_event_topic": episode_boundary_event_topic,
     }
     if autostart_value != "":
         frontier_overrides["autostart"] = as_bool(autostart_value)
@@ -114,6 +120,21 @@ def generate_launch_description():
                 "costmap_qos_reliability",
                 default_value="reliable",
                 description="Costmap reliability: reliable | best_effort | system_default.",
+            ),
+            DeclareLaunchArgument(
+                "episode_boundary_observation_enabled",
+                default_value="false",
+                description="Enable read-only structured Episode boundary events.",
+            ),
+            DeclareLaunchArgument(
+                "episode_boundary_episode_id",
+                default_value="",
+                description="Episode identity for structured boundary events.",
+            ),
+            DeclareLaunchArgument(
+                "episode_boundary_event_topic",
+                default_value="/explore/episode_boundary_event",
+                description="Structured Episode boundary event topic.",
             ),
             OpaqueFunction(function=_create_frontier_actions),
         ]

@@ -69,6 +69,9 @@ private:
   void costmapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg);
   void localCostmapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg);
   void publishCompletionEvent();
+  void publishEpisodeBoundaryEvent(
+    const std::string & event, std::optional<int> dispatch_id = std::nullopt,
+    const std::string & goal_uuid = {}, std::optional<int> terminal_status = std::nullopt);
 
   std::optional<geometry_msgs::msg::Pose> getCurrentPose();
   void publishFrontierMarkers(const FrontierSequence & frontiers);
@@ -156,6 +159,7 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Service<srv::ControlExploration>::SharedPtr control_service_;
   rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr completion_event_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr episode_boundary_event_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr control_state_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr frontier_marker_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr selected_frontier_pub_;
@@ -207,6 +211,10 @@ private:
 
   // Completion can be observed multiple times while the frontier set stays empty.
   bool completion_event_published_{false};
+  bool episode_frontier_exhausted_published_{false};
+  bool episode_observation_enabled_{false};
+  std::string episode_observation_id_;
+  std::uint64_t episode_event_seq_{0U};
 
   // TF warning throttling state to avoid log spam.
   std::optional<int64_t> last_tf_warning_time_ns_;

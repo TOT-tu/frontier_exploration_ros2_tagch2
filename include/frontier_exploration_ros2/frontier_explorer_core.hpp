@@ -166,6 +166,8 @@ struct FrontierExplorerCoreCallbacks
   std::function<bool(std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &)> request_tag_ch2_decision;
   // Completion hook lets the ROS-facing node trigger optional post-completion side effects.
   std::function<void()> on_exploration_complete;
+  // Read-only observation hook; it must not influence navigation decisions.
+  std::function<void(int dispatch_id)> on_return_to_start_succeeded;
   std::function<bool()> debug_outputs_enabled;
   std::function<void(const std::string &)> log_debug;
   std::function<void(const std::string &)> log_info;

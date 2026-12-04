@@ -1332,6 +1332,50 @@ TEST(PreemptionFlowTests, CompletionDistanceCancelsWithoutReplacementAndAvoidsRe
   EXPECT_TRUE(core->return_to_start_completed);
 }
 
+TEST(PreemptionFlowTests, ReturnSuccessInvokesEpisodeBoundaryObserverOnce)
+{
+  FrontierExplorerCoreParams params;
+  params.return_to_start_on_complete = true;
+  params.post_goal_settle_enabled = false;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{5'000'000'000};};
+  callbacks.get_current_pose = []() {
+      return std::optional<geometry_msgs::msg::Pose>(make_pose(4.0, 4.0));
+    };
+  callbacks.wait_for_action_server = [](double) {return true;};
+  callbacks.log_info = [](const std::string &) {};
+  callbacks.log_warn = [](const std::string &) {};
+  callbacks.log_debug = [](const std::string &) {};
+  callbacks.log_error = [](const std::string &) {};
+  int dispatch_calls = 0;
+  int observed_dispatch_id = 0;
+  int observer_calls = 0;
+  callbacks.dispatch_goal_request = [&dispatch_calls](const GoalDispatchRequest &) {
+      dispatch_calls += 1;
+    };
+  callbacks.on_return_to_start_succeeded = [&observer_calls, &observed_dispatch_id](int dispatch_id) {
+      observer_calls += 1;
+      observed_dispatch_id = dispatch_id;
+    };
+
+  FrontierExplorerCore core(params, callbacks);
+  core.start_pose = geometry_msgs::msg::PoseStamped{};
+  core.start_pose->pose = make_pose(0.0, 0.0);
+  core.handle_exploration_complete(make_pose(4.0, 4.0));
+  ASSERT_EQ(dispatch_calls, 1);
+  ASSERT_EQ(core.current_dispatch_id, 1);
+  EXPECT_EQ(core.active_goal_kind, "return_to_start");
+
+  core.get_result_callback(
+    core.current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_SUCCEEDED,
+    0,
+    "");
+  EXPECT_EQ(observer_calls, 1);
+  EXPECT_EQ(observed_dispatch_id, 1);
+  EXPECT_TRUE(core.return_to_start_completed);
+}
+
 // Queue/lifecycle and completion gating behavior.
 TEST(PreemptionFlowTests, ReplacementQueueStaysSingleWithLatestSequence)
 {
