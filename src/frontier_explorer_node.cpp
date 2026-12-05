@@ -86,6 +86,16 @@ std::string json_escape(const std::string & value)
   return escaped;
 }
 
+bool valid_goal_uuid(const std::string & value)
+{
+  if (value.size() != 32U) {
+    return false;
+  }
+  return std::all_of(value.begin(), value.end(), [](unsigned char c) {
+      return std::isxdigit(c) != 0;
+    });
+}
+
 // Adapts Nav2 goal handle API to the core's transport-agnostic interface.
 class NavigateGoalHandleAdapter : public GoalHandleInterface
 {
@@ -449,13 +459,23 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       return this->requestTagCh2Decision(decision_id, pose, sequence);
     };
   callbacks.on_exploration_complete = [this]() {
+      if (!episode_frontier_exhausted_published_) {
+        if (this->publishEpisodeBoundaryEvent("FRONTIER_EXHAUSTED")) {
+          episode_frontier_exhausted_published_ = true;
+        }
+      }
       this->publishCompletionEvent();
     };
   callbacks.on_return_to_start_succeeded = [this](int dispatch_id) {
     const auto it = navigate_goal_uuid_by_dispatch_.find(dispatch_id);
+    if (it == navigate_goal_uuid_by_dispatch_.end() || !valid_goal_uuid(it->second)) {
+      RCLCPP_WARN(this->get_logger(),
+        "RETURN_UUID_NOT_VERIFIED: no valid accepted return goal UUID for dispatch_id=%d",
+        dispatch_id);
+      return;
+    }
     publishEpisodeBoundaryEvent(
-      "RETURN_SUCCEEDED", dispatch_id,
-      it == navigate_goal_uuid_by_dispatch_.end() ? "" : it->second,
+      "RETURN_SUCCEEDED", dispatch_id, it->second,
       action_msgs::msg::GoalStatus::STATUS_SUCCEEDED);
   };
   callbacks.debug_outputs_enabled = [this]() {
@@ -1334,19 +1354,19 @@ void FrontierExplorerNode::publishCompletionEvent()
     completion_event_config_.topic.c_str());
 }
 
-void FrontierExplorerNode::publishEpisodeBoundaryEvent(
+bool FrontierExplorerNode::publishEpisodeBoundaryEvent(
   const std::string & event, std::optional<int> dispatch_id,
   const std::string & goal_uuid, std::optional<int> terminal_status)
 {
   if (!episode_observation_enabled_ || !episode_boundary_event_pub_) {
-    return;
+    return false;
   }
   const auto sim_time_ns = this->get_clock()->now().nanoseconds();
   if (sim_time_ns <= 0) {
     RCLCPP_WARN(this->get_logger(),
       "Episode boundary event '%s' not published because ROS simulation time is not initialized",
       event.c_str());
-    return;
+    return false;
   }
   std::ostringstream payload;
   payload << "{\"schema\":\"tag_ch2_episode_boundary_event_v1\","
@@ -1375,6 +1395,7 @@ void FrontierExplorerNode::publishEpisodeBoundaryEvent(
   message.data = payload.str();
   episode_boundary_event_pub_->publish(message);
   RCLCPP_INFO(this->get_logger(), "Published episode boundary event: %s", message.data.c_str());
+  return true;
 }
 
 std::optional<geometry_msgs::msg::Pose> FrontierExplorerNode::getCurrentPose()

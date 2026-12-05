@@ -69,7 +69,7 @@ private:
   void costmapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg);
   void localCostmapCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg);
   void publishCompletionEvent();
-  void publishEpisodeBoundaryEvent(
+  bool publishEpisodeBoundaryEvent(
     const std::string & event, std::optional<int> dispatch_id = std::nullopt,
     const std::string & goal_uuid = {}, std::optional<int> terminal_status = std::nullopt);
 
