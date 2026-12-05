@@ -21,6 +21,7 @@ limitations under the License.
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 #include <std_msgs/msg/string.hpp>
 
 #include <chrono>
@@ -115,6 +116,11 @@ public:
       action_msgs::msg::GoalStatus::STATUS_ABORTED,
       1,
       "late result");
+  }
+
+  static void trigger_exploration_complete(FrontierExplorerNode & node)
+  {
+    node.core_->handle_exploration_complete(geometry_msgs::msg::Pose{});
   }
 };
 
@@ -645,6 +651,33 @@ protected:
   rclcpp::Node::SharedPtr helper_node_;
   std::shared_ptr<FrontierExplorerNode> node_;
 };
+
+TEST_F(FrontierControlNodeTests, FrontierExhaustedBoundaryPublishedOncePerEpisode)
+{
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({
+    rclcpp::Parameter("autostart", false),
+    rclcpp::Parameter("control_service_enabled", false),
+    rclcpp::Parameter("use_sim_time", true),
+    rclcpp::Parameter("episode_boundary_observation_enabled", true),
+    rclcpp::Parameter("episode_boundary_episode_id", "episode-observation-test"),
+    rclcpp::Parameter("completion_event_enabled", false),
+    rclcpp::Parameter("frontier_suppression_enabled", false)});
+  node_ = std::make_shared<FrontierExplorerNode>(options);
+  executor_->add_node(node_);
+  std::vector<std_msgs::msg::String> events;
+  auto sub = helper_node_->create_subscription<std_msgs::msg::String>(
+    "/explore/episode_boundary_event", rclcpp::QoS(10).reliable().transient_local(),
+    [&events](std_msgs::msg::String::ConstSharedPtr msg) {events.push_back(*msg);});
+  auto clock_pub = helper_node_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", 10);
+  rosgraph_msgs::msg::Clock clock; clock.clock.sec = 1; clock_pub->publish(clock);
+  for (int i = 0; i < 10; ++i) {executor_->spin_some();}
+  FrontierExplorerNodeTestAccess::trigger_exploration_complete(*node_);
+  FrontierExplorerNodeTestAccess::trigger_exploration_complete(*node_);
+  for (int i = 0; i < 20; ++i) {executor_->spin_some();}
+  ASSERT_EQ(events.size(), 1U);
+  EXPECT_NE(events.front().data.find("FRONTIER_EXHAUSTED"), std::string::npos);
+}
 
 TEST_F(FrontierControlNodeTests, CurrentUnconfirmedTagCh2ResultsSafetyBlockProductionNode)
 {
