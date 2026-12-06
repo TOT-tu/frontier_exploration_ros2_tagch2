@@ -1606,6 +1606,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
     if (message->baseline_fallback) {
+      core_->record_tag_ch2_recovery_failure();
       core_->cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");
       core_->stop_exploration_session("BASELINE_FALLBACK_FAILED");
       return;
@@ -1630,6 +1631,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       message->reason.rfind("PREPARATION_TIMEOUT", 0) == 0 ||
       message->reason.rfind("INITIAL_FREEZE_PREPARATION_TIMEOUT", 0) == 0);
     if (!recoverable) {
+      core_->record_tag_ch2_recovery_failure();
       core_->cancel_tag_ch2_decision(message->reason);
       if (!message->query_cleanup_confirmed) {
         core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
@@ -1641,6 +1643,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
         message->recoverable_raw_cost_change) {
         core_->request_tag_ch2_baseline_fallback();
       } else {
+        core_->record_tag_ch2_recovery_failure();
         core_->cancel_tag_ch2_decision("NO_TRUSTED_BASELINE_FALLBACK_QUALIFICATION: " +
           message->reason);
         core_->stop_exploration_session("NO_TRUSTED_BASELINE_FALLBACK_QUALIFICATION");
@@ -1648,6 +1651,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       }
     }
     core_->set_tag_ch2_recovery_waiting(true);
+    core_->record_tag_ch2_recovery_failure();
     core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
     if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
     tag_ch2_recovery_timer_ = this->create_wall_timer(
@@ -1667,6 +1671,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   {
     RCLCPP_WARN(this->get_logger(),
       "Rejecting TAG_CH2 result with source/sequence mapping mismatch");
+    core_->record_tag_ch2_recovery_failure();
     core_->cancel_tag_ch2_decision("SOURCE_SEQUENCE_MAPPING_MISMATCH");
     return;
   }
@@ -1681,6 +1686,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     message->selected_goal.header.frame_id != latest_tag_ch2_batch_->header.frame_id ||
     !message->query_cleanup_confirmed) {
     RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result with invalid frozen endpoint or cleanup state");
+    core_->record_tag_ch2_recovery_failure();
     core_->cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
     return;
   }
@@ -1697,6 +1703,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     // that cannot bind the current request is rejected; it must not fall back
     // to the legacy direct-accept path and accidentally bypass policy routing.
     RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result: policy completion was not accepted");
+    core_->record_tag_ch2_recovery_failure();
     core_->cancel_tag_ch2_decision("POLICY_COMPLETION_NOT_ACCEPTED");
     return;
   }

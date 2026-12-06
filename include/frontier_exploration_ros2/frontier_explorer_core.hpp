@@ -239,6 +239,12 @@ public:
     const std::string & session_id = {}, std::uint64_t batch_id = 0U,
     std::uint32_t selected_source_index = 0U);
   void cancel_tag_ch2_decision(const std::string & reason);
+  // Records an input-invalid decision that may be retried without charging a
+  // previously successful navigation decision against the recovery bound.
+  // The counter is deliberately separate from decision_attempt_count_ so a
+  // normal preemption/goal lifecycle cannot consume all refresh retries.
+  void record_tag_ch2_recovery_failure() {++tag_ch2_recovery_failure_count_;}
+  std::size_t tag_ch2_recovery_failure_count() const {return tag_ch2_recovery_failure_count_;}
 
   std::pair<double, double> frontier_position(const FrontierLike & frontier) const;
   std::pair<double, double> frontier_reference_point(const FrontierLike & frontier) const;
@@ -551,6 +557,7 @@ public:
   // new exploration session starts.
   std::uint64_t tag_ch2_navigation_opportunity_id_{0U};
   std::size_t tag_ch2_decision_attempt_count_{0U};
+  std::size_t tag_ch2_recovery_failure_count_{0U};
   bool tag_ch2_navigation_opportunity_active_{false};
   // Set after a TAG_CH2 preemption decision has been made and cleared only by
   // the trusted terminal callback of the old goal.  The next decision then

@@ -255,7 +255,11 @@ void FrontierExplorerCore::try_send_next_goal()
     const bool baseline_fallback = params.tag_ch2_baseline_fallback_enabled &&
       tag_ch2_baseline_fallback_pending_;
     const std::size_t max_attempts = params.tag_ch2_baseline_fallback_enabled ? 2U : 4U;
-    if (tag_ch2_decision_attempt_count_ >= max_attempts) {
+    const bool recovery_bound_exhausted = tag_ch2_recovery_failure_count_ > 0U &&
+      tag_ch2_recovery_failure_count_ >= max_attempts;
+    const bool legacy_attempt_bound_exhausted = tag_ch2_recovery_failure_count_ == 0U &&
+      tag_ch2_decision_attempt_count_ >= max_attempts;
+    if (recovery_bound_exhausted || legacy_attempt_bound_exhausted) {
       callbacks.log_warn(
         "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
         " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED)");
@@ -395,7 +399,13 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_pending_frontier_sequence_.clear();
   active_selection_request_id_ = 0U;
   tag_ch2_pending_robot_pose_.reset();
-  return send_selected_frontier_goal(frontier, *current_pose, status, reason);
+  const bool dispatched = send_selected_frontier_goal(frontier, *current_pose, status, reason);
+  if (dispatched) {
+    // A trusted dispatch starts a fresh recovery window.  The lifetime query
+    // budget remains owned by the online decision node and is never reset here.
+    tag_ch2_recovery_failure_count_ = 0U;
+  }
+  return dispatched;
 }
 
 bool FrontierExplorerCore::send_selected_frontier_goal(
@@ -446,6 +456,7 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_pending_robot_pose_.reset();
   tag_ch2_decision_attempt_count_ = 0U;
+  tag_ch2_recovery_failure_count_ = 0U;
   tag_ch2_baseline_fallback_pending_ = false;
   tag_ch2_baseline_fallback_used_ = false;
   tag_ch2_navigation_opportunity_active_ = false;

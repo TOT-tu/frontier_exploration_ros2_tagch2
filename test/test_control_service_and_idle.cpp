@@ -423,6 +423,15 @@ TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChan
   EXPECT_FALSE(core.exploration_enabled);
 }
 
+TEST(ControlCoreSessionTests, InputRefreshFailureCounterIsSeparateFromDecisionAttempts)
+{
+  FrontierExplorerCore core(FrontierExplorerCoreParams{} , FrontierExplorerCoreCallbacks{});
+  EXPECT_EQ(core.tag_ch2_recovery_failure_count(), 0U);
+  core.record_tag_ch2_recovery_failure();
+  core.record_tag_ch2_recovery_failure();
+  EXPECT_EQ(core.tag_ch2_recovery_failure_count(), 2U);
+}
+
 TEST(ControlCoreSessionTests, StartExplorationSessionResetsSessionState)
 {
   FrontierExplorerCoreCallbacks callbacks;
