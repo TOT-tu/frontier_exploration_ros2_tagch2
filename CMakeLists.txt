@@ -358,6 +358,20 @@ if(BUILD_TESTING)
     rclcpp
     std_msgs
   )
+
+  ament_add_gtest(test_frontier_selection_policy
+    test/test_frontier_selection_policy.cpp
+  )
+  target_link_libraries(test_frontier_selection_policy
+    ${PROJECT_NAME}_core
+  )
+  target_include_directories(test_frontier_selection_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  ament_target_dependencies(test_frontier_selection_policy
+    geometry_msgs
+    nav_msgs
+  )
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

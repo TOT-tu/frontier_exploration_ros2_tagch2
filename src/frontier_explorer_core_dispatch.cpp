@@ -94,6 +94,10 @@ void FrontierExplorerCore::try_send_next_goal()
     *current_pose,
     normal_suppression_metadata);
   bool escape_mode_active = false;
+  // Keep the snapshot paired with the candidate sequence selected below.  Escape
+  // mode performs a second frontier search at zero distance; passing the normal
+  // (possibly empty) snapshot to the policy would silently discard that batch.
+  FrontierSnapshot selection_snapshot = snapshot;
   if (filtered_frontiers.empty() && !frontiers.empty()) {
     no_frontiers_reported = false;
     no_reachable_frontier_reported = false;
@@ -138,6 +142,7 @@ void FrontierExplorerCore::try_send_next_goal()
 
     if (!escape_filtered_frontiers.empty()) {
       filtered_frontiers = std::move(escape_filtered_frontiers);
+      selection_snapshot = escape_snapshot;
       escape_mode_active = true;
       callbacks.log_info(
         "No frontier survived the active minimum-distance filters (min_goal_distance=" +
@@ -173,19 +178,61 @@ void FrontierExplorerCore::try_send_next_goal()
     frontier_sequence = filtered_frontiers;
     selection_mode = escape_mode_active ? "tag_ch2_escape_input" : "tag_ch2_input";
   } else {
-    auto selection = select_frontier(filtered_frontiers, *current_pose);
-    if (escape_mode_active && selection.frontier.has_value()) {selection.mode = "escape";}
-    if (!selection.frontier.has_value()) {
-      if (!no_reachable_frontier_reported) {
-        callbacks.log_info(
-          "No reachable frontier candidate is available right now; waiting for a map update");
-        no_reachable_frontier_reported = true;
-      }
+    // Native MRTSP now enters through the same selection-policy contract used by
+    // future Heuristic/Ours implementations. NativeMrtspPolicy delegates to
+    // the existing cost/DP implementation, so this migration changes no math.
+    if (!params.selection_policy) {
+      callbacks.log_error("Selection policy is unavailable; retaining safe idle state");
       return;
     }
-    no_reachable_frontier_reported = false;
-    frontier_sequence = select_frontier_sequence(filtered_frontiers, *current_pose, selection.frontier);
-    selection_mode = selection.mode;
+    auto selection_snapshot_ptr = std::make_shared<FrontierSnapshot>(selection_snapshot);
+    FrontierSelectionContext selection_context;
+    selection_context.identity.session_id = "native-mrtsp";
+    selection_context.identity.navigation_opportunity_id =
+      tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U;
+    selection_context.identity.candidate_batch_id = candidate_export_next_batch_id;
+    selection_context.identity.decision_attempt_id = selection_request_sequence_ + 1U;
+    selection_context.identity.snapshot_generation = static_cast<std::uint64_t>(std::max({
+        1,
+        snapshot.map_generation,
+        snapshot.decision_map_generation,
+        snapshot.costmap_generation,
+        snapshot.local_costmap_generation}));
+    selection_context.identity.request_id = ++selection_request_sequence_;
+    active_selection_request_id_ = selection_context.identity.request_id;
+    selection_context.robot_pose = *current_pose;
+    selection_context.frontier_snapshot = std::move(selection_snapshot_ptr);
+    selection_context.trigger = escape_mode_active ?
+      SelectionTrigger::ESCAPE_SELECTION : SelectionTrigger::INITIAL_SELECTION;
+    selection_context.parameter_identity = params.mrtsp_solver + ":" +
+      std::to_string(params.dp_solver_candidate_limit) + ":" +
+      std::to_string(params.dp_planning_horizon);
+    params.selection_policy->request_selection(
+      std::move(selection_context),
+      [this, current_pose = *current_pose, escape_mode_active](PolicySelectionResult result) {
+        if (!result.identity.valid() || result.identity.request_id != active_selection_request_id_) {
+          callbacks.log_debug("Ignoring stale frontier selection policy result");
+          return;
+        }
+        active_selection_request_id_ = 0U;
+        if (!result.accepted || result.ordered_frontiers.empty()) {
+          if (!no_reachable_frontier_reported) {
+            callbacks.log_info(
+              "No reachable frontier candidate is available right now; waiting for a map update");
+            no_reachable_frontier_reported = true;
+          }
+          return;
+        }
+        no_reachable_frontier_reported = false;
+        const std::string mode = escape_mode_active ? "escape" : "mrtsp";
+        send_frontier_goal(
+          result.ordered_frontiers,
+          current_pose,
+          "Sending frontier goal (" + mode + "): " +
+          describe_frontier(result.ordered_frontiers.front()),
+          escape_mode_active);
+      });
+    return;
   }
   if (frontier_sequence.empty()) {
     return;
@@ -208,7 +255,49 @@ void FrontierExplorerCore::try_send_next_goal()
       return;
     }
     const auto decision_id = ++tag_ch2_decision_sequence_;
-    if (callbacks.request_tag_ch2_decision(decision_id, *current_pose, frontier_sequence)) {
+    if (params.tag_ch2_selection_policy) {
+      FrontierSelectionContext selection_context;
+      selection_context.identity.session_id = params.tag_ch2_candidate_export_session_id;
+      selection_context.identity.navigation_opportunity_id = tag_ch2_navigation_opportunity_id_;
+      selection_context.identity.candidate_batch_id = candidate_export_next_batch_id;
+      selection_context.identity.decision_attempt_id = tag_ch2_decision_attempt_count_ + 1U;
+      selection_context.identity.snapshot_generation = static_cast<std::uint64_t>(std::max({
+          1, selection_snapshot.map_generation, selection_snapshot.decision_map_generation,
+          selection_snapshot.costmap_generation, selection_snapshot.local_costmap_generation}));
+      selection_context.identity.request_id = decision_id;
+      selection_context.robot_pose = *current_pose;
+      auto policy_snapshot = std::make_shared<FrontierSnapshot>(selection_snapshot);
+      policy_snapshot->frontiers = frontier_sequence;
+      policy_snapshot->signature = frontier_signature(frontier_sequence);
+      selection_context.frontier_snapshot = std::move(policy_snapshot);
+      selection_context.trigger = escape_mode_active ?
+        SelectionTrigger::ESCAPE_SELECTION : SelectionTrigger::INITIAL_SELECTION;
+      selection_context.parameter_identity = "tag_ch2_refinement";
+      tag_ch2_waiting_decision_ = true;
+      tag_ch2_active_decision_id_ = decision_id;
+      tag_ch2_pending_frontier_sequence_ = frontier_sequence;
+      tag_ch2_pending_robot_pose_ = *current_pose;
+      params.tag_ch2_selection_policy->request_selection(
+        std::move(selection_context),
+        [this](PolicySelectionResult result) {
+          if (!result.accepted || !result.selected_source_index.has_value()) {
+            cancel_tag_ch2_decision(result.reason.empty() ? "SELECTION_REJECTED" : result.reason);
+            return;
+          }
+          geometry_msgs::msg::PoseStamped selected_goal;
+          if (result.selected_goal.has_value()) {
+            selected_goal = *result.selected_goal;
+          }
+          accept_tag_ch2_decision(
+            result.identity.request_id,
+            *result.selected_source_index,
+            selected_goal,
+            result.status,
+            result.reason,
+            result.identity.session_id,
+            result.identity.candidate_batch_id,
+            *result.selected_source_index);
+        });
       ++tag_ch2_decision_attempt_count_;
       if (baseline_fallback) {
         tag_ch2_baseline_fallback_pending_ = false;
@@ -296,6 +385,7 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
+  active_selection_request_id_ = 0U;
   tag_ch2_pending_robot_pose_.reset();
   return send_selected_frontier_goal(frontier, *current_pose, status, reason);
 }
@@ -788,42 +878,53 @@ if (!active_goal_cost_status.has_value()) {
     return;
   }
 
-  const auto selection = select_frontier(filtered_frontiers, *current_pose);
   publish_frontier_markers(filtered_frontiers);
-  const auto frontier_sequence = select_frontier_sequence(
-    filtered_frontiers,
-    *current_pose,
-    selection.frontier);
-  if (frontier_sequence.empty()) {
-    // Selection produced no dispatchable target.
-    reset_replacement_candidate_tracking();
+  if (!params.selection_policy) {
+    callbacks.log_error("Selection policy is unavailable; retaining active goal");
     return;
   }
-
-  if (are_frontier_sequences_equivalent(frontier_sequence, active_goal_frontiers)) {
-    // Replacement candidate is effectively same as active target.
-    reset_replacement_candidate_tracking();
-    return;
-  }
-
-  const std::string revealed_preemption_reason = active_goal_cost_status.value_or(
-    visible_reveal_gain_exhausted && visible_reveal_length.has_value() ?
-    "active frontier revealed and visible reveal gain exhausted at target pose (visible=" +
-    detail::format_meters(*visible_reveal_length) + ", required=" +
-    detail::format_meters(params.goal_preemption_lidar_min_reveal_length_m) +
-    "); preempting to the next frontier" :
-    "active frontier no longer appears in the latest frontier snapshot after reveal updates; preempting to the next frontier");
-
-  const std::string goal_update_log_prefix = active_goal_cost_status.has_value() ?
-    "Skipping blocked frontier goal" :
-    "Preempting active frontier goal";
-
-  request_frontier_reselection(
-    frontier_sequence,
-    *current_pose,
-    selection.mode,
-    revealed_preemption_reason,
-    goal_update_log_prefix);
+  auto selection_snapshot = std::make_shared<FrontierSnapshot>(snapshot);
+  FrontierSelectionContext selection_context;
+  selection_context.identity.session_id = "preemption";
+  selection_context.identity.navigation_opportunity_id =
+    tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U;
+  selection_context.identity.candidate_batch_id = candidate_export_next_batch_id;
+  selection_context.identity.decision_attempt_id = selection_request_sequence_ + 1U;
+  selection_context.identity.snapshot_generation = static_cast<std::uint64_t>(std::max({
+      1, snapshot.map_generation, snapshot.decision_map_generation,
+      snapshot.costmap_generation, snapshot.local_costmap_generation}));
+  selection_context.identity.request_id = ++selection_request_sequence_;
+  active_selection_request_id_ = selection_context.identity.request_id;
+  selection_context.robot_pose = *current_pose;
+  selection_context.frontier_snapshot = std::move(selection_snapshot);
+  selection_context.trigger = SelectionTrigger::PREEMPTION_RESELECTION;
+  selection_context.parameter_identity = params.mrtsp_solver + ":" +
+    std::to_string(params.dp_solver_candidate_limit) + ":" +
+    std::to_string(params.dp_planning_horizon);
+  params.selection_policy->request_selection(
+    std::move(selection_context),
+    [this, current_pose = *current_pose, active_goal_cost_status,
+      visible_reveal_gain_exhausted, visible_reveal_length](PolicySelectionResult result) {
+      if (!result.identity.valid() || result.identity.request_id != active_selection_request_id_) {
+        callbacks.log_debug("Ignoring stale preemption selection result");
+        return;
+      }
+      active_selection_request_id_ = 0U;
+      if (!result.accepted || result.ordered_frontiers.empty() ||
+        are_frontier_sequences_equivalent(result.ordered_frontiers, active_goal_frontiers))
+      {
+        reset_replacement_candidate_tracking();
+        return;
+      }
+      const std::string reason = active_goal_cost_status.value_or(
+        visible_reveal_gain_exhausted && visible_reveal_length.has_value() ?
+        "active frontier visible reveal gain exhausted at target pose; preempting to the next frontier" :
+        "active frontier no longer appears in the latest frontier snapshot after reveal updates; preempting to the next frontier");
+      const std::string prefix = active_goal_cost_status.has_value() ?
+        "Skipping blocked frontier goal" : "Preempting active frontier goal";
+      request_frontier_reselection(
+        result.ordered_frontiers, current_pose, "policy", reason, prefix);
+    });
 }
 
 void FrontierExplorerCore::request_frontier_reselection(

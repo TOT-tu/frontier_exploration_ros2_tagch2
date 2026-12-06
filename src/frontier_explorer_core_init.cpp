@@ -32,6 +32,18 @@ FrontierExplorerCore::FrontierExplorerCore(
   FrontierExplorerCoreCallbacks callbacks_in)
 : params(std::move(params_in)), callbacks(std::move(callbacks_in))
 {
+  if (!params.selection_policy) {
+    params.selection_policy = std::make_shared<NativeMrtspPolicy>(
+      [this](const FrontierSequence & candidates, const geometry_msgs::msg::Pose & pose) {
+        return build_mrtsp_frontier_sequence(candidates, pose);
+      });
+  }
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+    !params.tag_ch2_selection_policy && callbacks.request_tag_ch2_decision)
+  {
+    params.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
+      callbacks.request_tag_ch2_decision);
+  }
   params.all_frontiers_suppressed_behavior = detail::normalize_suppressed_behavior(
     params.all_frontiers_suppressed_behavior);
   params.post_goal_min_settle = std::max(0.0, params.post_goal_min_settle);

@@ -36,6 +36,7 @@ limitations under the License.
 #include "frontier_exploration_ros2/decision_map.hpp"
 #include "frontier_exploration_ros2/mrtsp_ordering.hpp"
 #include "frontier_exploration_ros2/frontier_types.hpp"
+#include "frontier_exploration_ros2/frontier_selection_policy.hpp"
 
 namespace frontier_exploration_ros2
 {
@@ -92,6 +93,10 @@ struct TagCh2DispatchContext
 // Runtime behavior knobs for frontier selection, goal updates, and settle policy.
 struct FrontierExplorerCoreParams
 {
+  // Optional strategy implementation. When unset, the core installs the native
+  // MRTSP adapter; TAG policies are migrated through the same contract later.
+  std::shared_ptr<IFrontierSelectionPolicy> selection_policy;
+  std::shared_ptr<TagCh2SelectionPolicy> tag_ch2_selection_policy;
   std::string map_topic{"map"};
   std::string costmap_topic{"global_costmap/costmap"};
   std::string local_costmap_topic{"local_costmap/costmap"};
@@ -529,6 +534,10 @@ public:
   bool tag_ch2_baseline_fallback_pending_{false};
   bool tag_ch2_baseline_fallback_used_{false};
   std::uint64_t tag_ch2_decision_sequence_{0U};
+  std::uint64_t selection_request_sequence_{0U};
+  // Only the most recently issued selection request may affect dispatch.  This
+  // gates synchronous and asynchronous policy callbacks alike.
+  std::uint64_t active_selection_request_id_{0U};
   std::uint64_t tag_ch2_active_decision_id_{0U};
   FrontierSequence tag_ch2_pending_frontier_sequence_;
   // Request-time pose is a bounded fallback for transports whose TF callback

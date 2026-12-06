@@ -458,6 +458,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     const FrontierSequence & sequence) {
       return this->requestTagCh2Decision(decision_id, pose, sequence);
     };
+  if (params_.tag_ch2_decision_mode == "tag_ch2_refinement") {
+    params_.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
+      callbacks.request_tag_ch2_decision);
+  }
   callbacks.on_exploration_complete = [this]() {
       if (!episode_frontier_exhausted_published_) {
         if (this->publishEpisodeBoundaryEvent("FRONTIER_EXHAUSTED")) {
@@ -1647,6 +1651,13 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     !message->query_cleanup_confirmed) {
     RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result with invalid frozen endpoint or cleanup state");
     core_->cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
+    return;
+  }
+  if (params_.tag_ch2_selection_policy &&
+    params_.tag_ch2_selection_policy->complete_selection(
+      message->decision_id, message->selected_source_index, status, message->reason,
+      message->selected_goal))
+  {
     return;
   }
   if (!core_->accept_tag_ch2_decision(
