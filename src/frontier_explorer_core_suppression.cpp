@@ -124,7 +124,8 @@ void FrontierExplorerCore::start_active_goal_progress_tracking()
 {
   const int64_t now_ns = callbacks.now_ns();
   FrontierSuppression * suppression = ensure_frontier_suppression();
-  if (suppression_runtime_active(now_ns) && suppression && active_goal_kind == "frontier") {
+  if (suppression_runtime_active(now_ns) && suppression &&
+    is_frontier_navigation_goal_kind(active_goal_kind)) {
     suppression->start_goal_progress_tracking(current_dispatch_id, now_ns);
     return;
   }
@@ -149,7 +150,7 @@ bool FrontierExplorerCore::evaluate_active_goal_progress_timeout()
   }
   FrontierSuppression * suppression = ensure_frontier_suppression();
   if (!suppression ||
-    active_goal_kind != "frontier" ||
+    !is_frontier_navigation_goal_kind(active_goal_kind) ||
     goal_state != GoalLifecycleState::ACTIVE ||
     !goal_handle ||
     cancel_request_in_progress)

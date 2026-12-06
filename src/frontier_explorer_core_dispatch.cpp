@@ -1232,7 +1232,7 @@ void FrontierExplorerCore::goal_response_callback(
     if (context.has_value() && context->goal_kind == "suppressed_return_to_start") {
       suppressed_return_to_start_started = false;
     }
-    if (context.has_value() && context->goal_kind == "frontier") {
+    if (context.has_value() && is_frontier_navigation_goal_kind(context->goal_kind)) {
       record_failed_frontier_attempt(context->frontier);
     }
     if (context.has_value() && context->goal_kind == "tag_ch2_refinement" &&
@@ -1304,7 +1304,7 @@ void FrontierExplorerCore::get_result_callback(
       // Expected during explicit preemption/cancel paths.
       callbacks.log_debug(goal_kind + " was canceled before completion");
       if (
-        goal_kind == "frontier" &&
+        is_frontier_navigation_goal_kind(goal_kind) &&
         frontier_suppression_ &&
         frontier_suppression_->progress_timeout_cancel_requested())
       {
@@ -1317,7 +1317,7 @@ void FrontierExplorerCore::get_result_callback(
       } else if (goal_kind == "suppressed_return_to_start") {
         suppressed_return_to_start_started = false;
       }
-      if (goal_kind == "frontier") {
+      if (is_frontier_navigation_goal_kind(goal_kind)) {
         record_failed_frontier_attempt(context.has_value() ? context->frontier : std::optional<FrontierLike>{});
       }
       callbacks.log_warn(
@@ -1373,7 +1373,7 @@ void FrontierExplorerCore::get_result_callback(
     }
   }
 
-  if (goal_kind != "frontier") {
+  if (!is_frontier_navigation_goal_kind(goal_kind)) {
     clear_post_goal_wait_state();
     return;
   }

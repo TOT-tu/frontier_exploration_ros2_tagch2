@@ -40,6 +40,15 @@ limitations under the License.
 namespace frontier_exploration_ros2
 {
 
+// Navigation task semantics are intentionally separate from goal source. Both
+// Original MRTSP ("frontier") and TAG_CH2 ("tag_ch2_refinement") are frontier
+// navigation tasks and therefore share settle, failure and progress policy;
+// their source-specific identity remains in GoalDispatchRequest metadata.
+inline bool is_frontier_navigation_goal_kind(const std::string & goal_kind)
+{
+  return goal_kind == "frontier" || goal_kind == "tag_ch2_refinement";
+}
+
 // Minimal adapter interface that allows core tests to mock action goal handles.
 class GoalHandleInterface
 {

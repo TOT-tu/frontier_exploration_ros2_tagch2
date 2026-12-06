@@ -107,7 +107,7 @@ void FrontierExplorerCore::ingestRawMapUpdate(const OccupancyGrid2d & map_msg)
 
 bool FrontierExplorerCore::active_frontier_goal_in_progress() const
 {
-  return goal_in_progress && active_goal_kind == "frontier";
+  return goal_in_progress && is_frontier_navigation_goal_kind(active_goal_kind);
 }
 
 void FrontierExplorerCore::commit_deferred_costmap_search_input_updates()
@@ -134,7 +134,7 @@ void FrontierExplorerCore::commit_deferred_costmap_search_input_updates()
 
 void FrontierExplorerCore::handleUrgentRawMapUpdateForActiveGoal()
 {
-  // if (goal_in_progress && active_goal_kind == "frontier") {
+  // if (goal_in_progress && is_frontier_navigation_goal_kind(active_goal_kind)) {
   //   consider_preempt_active_goal("map");
   //   return;
   // }
@@ -153,7 +153,7 @@ void FrontierExplorerCore::processPendingMapUpdate()
   // }
 
   if (goal_in_progress) {
-    if (had_dirty_map && active_goal_kind == "frontier") {
+    if (had_dirty_map && is_frontier_navigation_goal_kind(active_goal_kind)) {
       consider_preempt_active_goal("map");
     } 
     
@@ -175,7 +175,7 @@ void FrontierExplorerCore::occupancyGridCallback(const OccupancyGrid2d & map_msg
 {
   ingestRawMapUpdate(map_msg);
   refresh_decision_map();
-  if (goal_in_progress && active_goal_kind == "frontier") {
+  if (goal_in_progress && is_frontier_navigation_goal_kind(active_goal_kind)) {
     // While navigating a frontier, map updates are routed through preemption policy first.
     consider_preempt_active_goal("map");
     return;
