@@ -70,6 +70,18 @@ TEST(FrontierSelectionPolicy, TagBridgeCompletesAndRejectsLateResult)
   EXPECT_EQ(completions, 1);
 }
 
+TEST(FrontierSelectionPolicy, CancellationSuppressesLateCompletion)
+{
+  TagCh2SelectionPolicy policy([](std::uint64_t, const auto &, const auto &) { return true; });
+  int callback_count = 0;
+  auto request = context();
+  policy.request_selection(std::move(request), [&](PolicySelectionResult) { ++callback_count; });
+  SelectionIdentity identity = context().identity;
+  policy.cancel_selection(identity);
+  EXPECT_FALSE(policy.complete_selection(identity.request_id, 0U, "ONLINE_SELECTED", "late"));
+  EXPECT_EQ(callback_count, 0);
+}
+
 TEST(FrontierSelectionPolicy, InvalidIdentityNeverCallsSelector)
 {
   int calls = 0;
