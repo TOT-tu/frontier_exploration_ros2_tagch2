@@ -74,6 +74,7 @@ struct PolicySelectionResult
 {
   SelectionIdentity identity;
   bool accepted{false};
+  std::optional<std::uint32_t> selected_sequence_index;
   std::optional<std::uint32_t> selected_source_index;
   std::optional<geometry_msgs::msg::PoseStamped> selected_goal;
   FrontierSequence ordered_frontiers;
@@ -98,7 +99,8 @@ public:
   // Synchronous policies return false and need no external completion.
   virtual bool complete_selection(
     std::uint64_t, std::uint32_t, const std::string &, const std::string &,
-    const std::optional<geometry_msgs::msg::PoseStamped> & = std::nullopt)
+    const std::optional<geometry_msgs::msg::PoseStamped> & = std::nullopt,
+    const std::optional<std::uint32_t> & = std::nullopt)
   {
     return false;
   }
@@ -232,7 +234,8 @@ public:
   bool complete_selection(
     std::uint64_t request_id, std::uint32_t selected_source_index,
     const std::string & status, const std::string & reason,
-    const std::optional<geometry_msgs::msg::PoseStamped> & selected_goal = std::nullopt)
+    const std::optional<geometry_msgs::msg::PoseStamped> & selected_goal = std::nullopt,
+    const std::optional<std::uint32_t> & selected_sequence_index = std::nullopt)
   {
     Pending pending;
     {
@@ -248,11 +251,26 @@ public:
     result.identity = pending.context.identity;
     result.status = status;
     result.reason = reason;
+    result.selected_sequence_index = selected_sequence_index;
     result.selected_source_index = selected_source_index;
     result.selected_goal = selected_goal;
-    if (selected_source_index < pending.context.frontier_snapshot->frontiers.size()) {
+    std::optional<std::size_t> sequence_index;
+    if (result.selected_sequence_index.has_value() &&
+      *result.selected_sequence_index < pending.context.frontier_snapshot->frontiers.size()) {
+      // The ROS result carries both identities.  The node validates that the
+      // source index belongs to the frozen exported batch; the policy only
+      // maps the separately supplied sequence index into its filtered pool.
+      sequence_index = *result.selected_sequence_index;
+    } else if (!result.selected_sequence_index.has_value() &&
+      selected_source_index < pending.context.frontier_snapshot->frontiers.size()) {
+      // Compatibility for direct offline callers whose source and sequence
+      // indices intentionally coincide.
+      sequence_index = selected_source_index;
+      result.selected_sequence_index = selected_source_index;
+    }
+    if (sequence_index.has_value()) {
       result.ordered_frontiers.push_back(
-        pending.context.frontier_snapshot->frontiers[selected_source_index]);
+        pending.context.frontier_snapshot->frontiers[*sequence_index]);
       result.accepted = (status == "ONLINE_SELECTED" || status == "FALLBACK_SELECTED");
     } else {
       result.status = "REJECTED";
@@ -318,9 +336,10 @@ public:
 
   bool complete_selection(std::uint64_t request_id, std::uint32_t source_index,
     const std::string & status, const std::string & reason,
-    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt)
+    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt,
+    const std::optional<std::uint32_t> & sequence_index = std::nullopt)
   {
-    return bridge_.complete_selection(request_id, source_index, status, reason, goal);
+    return bridge_.complete_selection(request_id, source_index, status, reason, goal, sequence_index);
   }
 
 private:
@@ -347,9 +366,10 @@ public:
 
   bool complete_selection(std::uint64_t request_id, std::uint32_t source_index,
     const std::string & status, const std::string & reason,
-    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt)
+    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt,
+    const std::optional<std::uint32_t> & sequence_index = std::nullopt)
   {
-    return bridge_.complete_selection(request_id, source_index, status, reason, goal);
+    return bridge_.complete_selection(request_id, source_index, status, reason, goal, sequence_index);
   }
 
 private:

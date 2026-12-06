@@ -176,6 +176,7 @@ private:
   std::size_t tag_ch2_decision_request_count_{0U};
   std::size_t tag_ch2_max_navigate_submissions_{10U};
   std::size_t navigate_submission_count_{0U};
+  bool tag_ch2_legacy_decision_path_enabled_{false};
   std::unordered_map<int, std::string> navigate_goal_uuid_by_dispatch_;
 
   // Subscriptions and timers.

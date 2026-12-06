@@ -586,7 +586,8 @@ protected:
     bool autostart,
     bool control_service_enabled = true,
     const std::string & decision_mode = "original_mrtsp",
-    bool baseline_fallback_enabled = false)
+    bool baseline_fallback_enabled = false,
+    bool legacy_decision_path_enabled = false)
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides({
@@ -596,6 +597,7 @@ protected:
       rclcpp::Parameter("frontier_suppression_enabled", false),
       rclcpp::Parameter("tag_ch2_decision_mode", decision_mode),
       rclcpp::Parameter("tag_ch2_baseline_fallback_enabled", baseline_fallback_enabled),
+      rclcpp::Parameter("tag_ch2_legacy_decision_path_enabled", legacy_decision_path_enabled),
     });
     node_ = std::make_shared<FrontierExplorerNode>(options);
     executor_->add_node(node_);
@@ -787,7 +789,7 @@ TEST_F(FrontierControlNodeTests, FakeNavigateActionBindsDecisionDispatchUuidAndT
     });
   ASSERT_NE(server, nullptr);
 
-  create_node(false, true, "tag_ch2_refinement");
+  create_node(false, true, "tag_ch2_refinement", false, true);
   const auto batch = make_tag_ch2_batch();
   FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
     *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
@@ -842,7 +844,7 @@ TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNa
       handle->succeed(std::make_shared<NavigateToPose::Result>());
     });
   ASSERT_NE(server, nullptr);
-  create_node(false, true, "tag_ch2_refinement", true);
+  create_node(false, true, "tag_ch2_refinement", true, true);
   const auto batch = make_tag_ch2_batch();
   FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
     *node_, batch, 21U, make_frontier(2.0, 3.0, 10));

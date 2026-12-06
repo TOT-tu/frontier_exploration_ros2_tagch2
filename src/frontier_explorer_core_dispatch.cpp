@@ -29,6 +29,14 @@ limitations under the License.
 namespace frontier_exploration_ros2
 {
 
+std::shared_ptr<IFrontierSelectionPolicy> FrontierExplorerCore::active_selection_policy() const
+{
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement") {
+    return params.tag_ch2_selection_policy;
+  }
+  return params.selection_policy;
+}
+
 void FrontierExplorerCore::try_send_next_goal()
 {
   // Main scheduler entrypoint: exits early unless maps, pose, and lifecycle gates are ready.
@@ -290,7 +298,7 @@ void FrontierExplorerCore::try_send_next_goal()
           }
           accept_tag_ch2_decision(
             result.identity.request_id,
-            *result.selected_source_index,
+            result.selected_sequence_index.value_or(*result.selected_source_index),
             selected_goal,
             result.status,
             result.reason,
@@ -879,7 +887,8 @@ if (!active_goal_cost_status.has_value()) {
   }
 
   publish_frontier_markers(filtered_frontiers);
-  if (!params.selection_policy) {
+  const auto policy = active_selection_policy();
+  if (!policy) {
     callbacks.log_error("Selection policy is unavailable; retaining active goal");
     return;
   }
@@ -901,7 +910,7 @@ if (!active_goal_cost_status.has_value()) {
   selection_context.parameter_identity = params.mrtsp_solver + ":" +
     std::to_string(params.dp_solver_candidate_limit) + ":" +
     std::to_string(params.dp_planning_horizon);
-  params.selection_policy->request_selection(
+  policy->request_selection(
     std::move(selection_context),
     [this, current_pose = *current_pose, active_goal_cost_status,
       visible_reveal_gain_exhausted, visible_reveal_length](PolicySelectionResult result) {
@@ -922,8 +931,14 @@ if (!active_goal_cost_status.has_value()) {
         "active frontier no longer appears in the latest frontier snapshot after reveal updates; preempting to the next frontier");
       const std::string prefix = active_goal_cost_status.has_value() ?
         "Skipping blocked frontier goal" : "Preempting active frontier goal";
-      request_frontier_reselection(
-        result.ordered_frontiers, current_pose, "policy", reason, prefix);
+      pending_frontier_sequence = result.ordered_frontiers;
+      pending_frontier_selection_mode = "policy";
+      pending_frontier_dispatch_context = prefix + ": " + reason;
+      if (goal_in_progress) {
+        request_active_goal_cancel("POLICY_PREEMPTION: " + reason);
+      } else {
+        dispatch_pending_frontier_goal(current_pose);
+      }
     });
 }
 

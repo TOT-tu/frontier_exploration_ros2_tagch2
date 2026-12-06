@@ -314,6 +314,7 @@ public:
   std::optional<double> active_goal_visible_reveal_length() const;
 
   void consider_preempt_active_goal(const std::string & trigger_source = "map");
+  [[nodiscard]] std::shared_ptr<IFrontierSelectionPolicy> active_selection_policy() const;
 
   void request_frontier_reselection(
     const FrontierSequence & frontier_sequence,

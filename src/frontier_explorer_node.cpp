@@ -204,6 +204,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
   this->declare_parameter<std::string>("tag_ch2_selection_strategy", "two_stage_ours");
   this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
+  this->declare_parameter<bool>("tag_ch2_legacy_decision_path_enabled", false);
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
   this->declare_parameter<int>("tag_ch2_candidate_export_qos_depth", 10);
@@ -315,6 +316,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
   params_.tag_ch2_decision_mode = this->get_parameter("tag_ch2_decision_mode").as_string();
   params_.tag_ch2_selection_strategy = this->get_parameter("tag_ch2_selection_strategy").as_string();
+  tag_ch2_legacy_decision_path_enabled_ =
+    this->get_parameter("tag_ch2_legacy_decision_path_enabled").as_bool();
   params_.tag_ch2_baseline_fallback_enabled = this->get_parameter(
     "tag_ch2_baseline_fallback_enabled").as_bool();
   if (params_.tag_ch2_decision_mode != "original_mrtsp" &&
@@ -1668,8 +1671,17 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   if (params_.tag_ch2_selection_policy &&
     params_.tag_ch2_selection_policy->complete_selection(
       message->decision_id, message->selected_source_index, status, message->reason,
-      message->selected_goal))
+      message->selected_goal, message->selected_sequence_index))
   {
+    return;
+  }
+  if (params_.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+    !tag_ch2_legacy_decision_path_enabled_) {
+    // New TAG_CH2 production mode has one result owner.  A policy completion
+    // that cannot bind the current request is rejected; it must not fall back
+    // to the legacy direct-accept path and accidentally bypass policy routing.
+    RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result: policy completion was not accepted");
+    core_->cancel_tag_ch2_decision("POLICY_COMPLETION_NOT_ACCEPTED");
     return;
   }
   if (!core_->accept_tag_ch2_decision(

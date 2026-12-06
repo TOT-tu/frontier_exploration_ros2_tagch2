@@ -86,6 +86,23 @@ TEST(FrontierSelectionPolicy, CancellationSuppressesLateCompletion)
   EXPECT_EQ(callback_count, 0);
 }
 
+TEST(FrontierSelectionPolicy, ExplicitSequenceIndexIsIndependentFromSourceIndex)
+{
+  TagCh2SelectionPolicy policy([](std::uint64_t, const auto &, const auto &) { return true; });
+  PolicySelectionResult output;
+  policy.request_selection(context(), [&](PolicySelectionResult result) {
+    output = std::move(result);
+  });
+  EXPECT_TRUE(policy.complete_selection(
+    11U, 77U, "ONLINE_SELECTED", "mapped", std::nullopt, std::optional<std::uint32_t>{1U}));
+  ASSERT_TRUE(output.selected_sequence_index.has_value());
+  EXPECT_EQ(*output.selected_sequence_index, 1U);
+  ASSERT_TRUE(output.selected_source_index.has_value());
+  EXPECT_EQ(*output.selected_source_index, 77U);
+  ASSERT_EQ(output.ordered_frontiers.size(), 1U);
+  EXPECT_DOUBLE_EQ(output.ordered_frontiers.front().centroid.first, 2.0);
+}
+
 TEST(FrontierSelectionPolicy, ProductionSelectionTimingK4AndK8)
 {
   FrontierExplorerCoreCallbacks callbacks;

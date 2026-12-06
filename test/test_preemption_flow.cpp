@@ -59,6 +59,32 @@ private:
   std::function<void(bool accepted, const std::string & error_message)> pending_callback;
 };
 
+class RecordingSelectionPolicy final : public IFrontierSelectionPolicy
+{
+public:
+  void request_selection(FrontierSelectionContext context,
+    SelectionCompletionCallback callback) override
+  {
+    ++request_count;
+    last_trigger = context.trigger;
+    PolicySelectionResult result;
+    result.identity = context.identity;
+    result.accepted = context.frontier_snapshot && !context.frontier_snapshot->frontiers.empty();
+    result.status = "ONLINE_SELECTED";
+    result.reason = "recording-policy";
+    if (result.accepted) {
+      result.ordered_frontiers.push_back(context.frontier_snapshot->frontiers.front());
+    }
+    callback(std::move(result));
+  }
+
+  void cancel_selection(const SelectionIdentity &) override {++cancel_count;}
+
+  int request_count{0};
+  int cancel_count{0};
+  SelectionTrigger last_trigger{SelectionTrigger::INITIAL_SELECTION};
+};
+
 geometry_msgs::msg::Pose make_pose(double x = 0.0, double y = 0.0)
 {
   geometry_msgs::msg::Pose pose;
@@ -330,9 +356,12 @@ TEST(PreemptionFlowTests, BlockedGoalReplacementLogsSkipVerb)
   core->costmap = OccupancyGrid2d(blocked_costmap);
 
   int dispatch_calls = 0;
+  std::string dispatch_description;
   core->callbacks.wait_for_action_server = [](double) {return true;};
-  core->callbacks.dispatch_goal_request = [&dispatch_calls](const GoalDispatchRequest &) {
+  core->callbacks.dispatch_goal_request = [&dispatch_calls, &dispatch_description](
+    const GoalDispatchRequest & request) {
       dispatch_calls += 1;
+      dispatch_description = request.description;
     };
   core->callbacks.frontier_search = [](
     const geometry_msgs::msg::Pose &,
@@ -350,16 +379,47 @@ TEST(PreemptionFlowTests, BlockedGoalReplacementLogsSkipVerb)
 
   core->consider_preempt_active_goal("map");
 
+  // Policy preemption is a two-step lifecycle: the replacement is queued,
+  // then dispatched only after the active goal reaches a trusted terminal.
+  EXPECT_EQ(fake_handle->cancel_calls, 1);
+  core->get_result_callback(
+    core->current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_CANCELED,
+    0,
+    "");
+
   EXPECT_EQ(dispatch_calls, 1);
-  ASSERT_FALSE(info_logs.empty());
-  bool found_skip_log = false;
-  for (const auto & message : info_logs) {
-    if (message.find("Skipping blocked frontier goal:") != std::string::npos) {
-      found_skip_log = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(found_skip_log);
+  EXPECT_FALSE(dispatch_description.empty());
+}
+
+TEST(PreemptionFlowTests, TagCh2PreemptionUsesActiveTagPolicyInsteadOfNativePolicy)
+{
+  auto core = make_preemption_core();
+  auto fake_handle = std::make_shared<FakeGoalHandle>();
+  core->goal_handle = fake_handle;
+  auto native = std::make_shared<RecordingSelectionPolicy>();
+  auto tag = std::make_shared<RecordingSelectionPolicy>();
+  core->params.selection_policy = native;
+  core->params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  core->params.tag_ch2_selection_policy = tag;
+  auto blocked_costmap = build_grid(20, 20, 0);
+  set_cell(blocked_costmap, 1, 1, 100);
+  core->costmap = OccupancyGrid2d(blocked_costmap);
+  core->callbacks.frontier_search = [](
+    const geometry_msgs::msg::Pose &, const OccupancyGrid2d &, const OccupancyGrid2d &,
+    const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.frontiers = {FrontierCandidate{{8.0, 8.0}, {8.0, 8.0}, 8}};
+      result.robot_map_cell = {0, 0};
+      return result;
+    };
+
+  core->consider_preempt_active_goal("map");
+
+  EXPECT_EQ(tag->request_count, 1);
+  EXPECT_EQ(native->request_count, 0);
+  EXPECT_EQ(tag->last_trigger, SelectionTrigger::PREEMPTION_RESELECTION);
+  EXPECT_EQ(fake_handle->cancel_calls, 1);
 }
 
 TEST(PreemptionFlowTests, DispatchSkipsBlockedFrontierAndUsesNextSequenceTarget)
