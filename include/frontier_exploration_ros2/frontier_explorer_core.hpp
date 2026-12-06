@@ -552,6 +552,10 @@ public:
   std::uint64_t tag_ch2_navigation_opportunity_id_{0U};
   std::size_t tag_ch2_decision_attempt_count_{0U};
   bool tag_ch2_navigation_opportunity_active_{false};
+  // Set after a TAG_CH2 preemption decision has been made and cleared only by
+  // the trusted terminal callback of the old goal.  The next decision then
+  // goes through the ordinary TAG request path, preserving one identity chain.
+  bool tag_ch2_preemption_pending_{false};
 
   // Shutdown guard for callbacks racing during teardown.
   bool shutdown_requested{false};

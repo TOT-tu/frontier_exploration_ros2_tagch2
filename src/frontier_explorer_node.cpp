@@ -918,6 +918,7 @@ void FrontierExplorerNode::requestStopExplorationRuntime(
   }
   core_->set_tag_ch2_recovery_waiting(false);
   pending_quit_after_stop_ = quit_after_stop;
+  latest_tag_ch2_source_indices_.clear();
   publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
   core_->stop_exploration_session(reason);
   publishFrontierMarkers({});
@@ -1569,6 +1570,11 @@ bool FrontierExplorerNode::requestTagCh2Decision(
     }
     request.source_indices.push_back(*matched);
   }
+  // Retain the exact source-index mapping for the in-flight request.  A
+  // result is accepted only when its sequence slot resolves to the same
+  // frozen candidate source index; validity of each index alone is not
+  // sufficient.
+  latest_tag_ch2_source_indices_ = request.source_indices;
   request.request_mode = core_ && core_->tag_ch2_baseline_fallback_pending() ?
     msg::TagCh2DecisionRequest::REQUEST_MODE_BASELINE_FALLBACK :
     msg::TagCh2DecisionRequest::REQUEST_MODE_REFINEMENT;
@@ -1652,6 +1658,16 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
           core_->try_send_next_goal();
         }
       });
+    return;
+  }
+  if (message->selected_sequence_index >= latest_tag_ch2_source_indices_.size() ||
+    latest_tag_ch2_source_indices_.empty() ||
+    latest_tag_ch2_source_indices_[message->selected_sequence_index] !=
+    message->selected_source_index)
+  {
+    RCLCPP_WARN(this->get_logger(),
+      "Rejecting TAG_CH2 result with source/sequence mapping mismatch");
+    core_->cancel_tag_ch2_decision("SOURCE_SEQUENCE_MAPPING_MISMATCH");
     return;
   }
   const auto match = std::find_if(

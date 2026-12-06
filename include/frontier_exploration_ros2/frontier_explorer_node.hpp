@@ -169,6 +169,7 @@ private:
   rclcpp::Publisher<msg::TagCh2DecisionCancel>::SharedPtr tag_ch2_decision_cancel_pub_;
   rclcpp::Subscription<msg::TagCh2DecisionResult>::SharedPtr tag_ch2_decision_result_sub_;
   std::optional<msg::TagCh2FrontierBatch> latest_tag_ch2_batch_;
+  std::vector<std::uint32_t> latest_tag_ch2_source_indices_;
   bool candidate_export_enabled_{false};
   std::string candidate_export_topic_{"explore/tag_ch2/frontier_batch"};
   std::size_t candidate_export_qos_depth_{10U};

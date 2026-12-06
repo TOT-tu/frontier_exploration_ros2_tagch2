@@ -817,6 +817,16 @@ if (!active_goal_cost_status.has_value()) {
   if (visible_reveal_gain_exhausted) {
     last_low_gain_reselection_time_ns = now_ns;
 
+    if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+      callbacks.request_tag_ch2_decision) {
+      if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
+        return;
+      }
+      tag_ch2_preemption_pending_ = true;
+      request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL");
+      return;
+    }
+
     const std::string visible_gain_preemption_reason =
     visible_reveal_length.has_value() ?
     "active frontier visible reveal gain exhausted at target pose (visible=" +
@@ -827,6 +837,22 @@ if (!active_goal_cost_status.has_value()) {
 
   request_active_goal_cancel(visible_gain_preemption_reason);
   return;
+  }
+
+  // TAG_CH2 preemption must close the old navigation lifecycle first.  Once
+  // its terminal callback is trusted, try_send_next_goal() creates the next
+  // decision with the normal session/batch/decision/attempt identity chain.
+  // This prevents the legacy selection_request_sequence_ from being mixed
+  // with TAG_CH2 decision IDs and prevents a second policy request while the
+  // old goal is still active.
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+    callbacks.request_tag_ch2_decision) {
+    if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
+      return;
+    }
+    tag_ch2_preemption_pending_ = true;
+    request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL");
+    return;
   }
 
   // THIS PART MIGHT BE PROBLEMATIC FOR CPU USAGE
@@ -1034,6 +1060,7 @@ void FrontierExplorerCore::cancel_response_callback(
 
   if (!error_message.empty()) {
     cancel_request_in_progress = false;
+    tag_ch2_preemption_pending_ = false;
     set_goal_state(GoalLifecycleState::ACTIVE);
     callbacks.log_warn("Failed to cancel active goal: " + error_message);
     return;
@@ -1041,6 +1068,7 @@ void FrontierExplorerCore::cancel_response_callback(
 
   if (!cancel_accepted) {
     cancel_request_in_progress = false;
+    tag_ch2_preemption_pending_ = false;
     set_goal_state(GoalLifecycleState::ACTIVE);
     callbacks.log_warn("Active goal cancel request was not accepted");
   }
@@ -1080,6 +1108,7 @@ bool FrontierExplorerCore::dispatch_pending_frontier_goal(
   if (dispatched) {
     // Consume pending sequence only after successful dispatch to preserve at-least-once intent.
     pending_frontier_sequence.clear();
+    tag_ch2_preemption_pending_ = false;
     pending_frontier_selection_mode.clear();
     pending_frontier_dispatch_context.clear();
     active_goal_blocked_reason.reset();
@@ -1351,12 +1380,14 @@ void FrontierExplorerCore::goal_response_callback(
     if (context.has_value() && is_frontier_navigation_goal_kind(context->goal_kind)) {
       record_failed_frontier_attempt(context->frontier);
     }
-    if (context.has_value() && context->goal_kind == "tag_ch2_refinement" &&
-      error_message.rfind("SUBMISSION_UNCERTAIN:", 0U) == 0U)
+    if ((context.has_value() && context->goal_kind == "tag_ch2_refinement") ||
+      active_goal_kind == "tag_ch2_refinement")
     {
-      callbacks.log_error("TAG_CH2 action submission uncertain; entering safety block");
-      stop_exploration_session("SAFETY_BLOCKED_ACTION_SUBMISSION_UNCERTAIN");
-      return;
+      if (error_message.rfind("SUBMISSION_UNCERTAIN:", 0U) == 0U) {
+        callbacks.log_error("TAG_CH2 action submission uncertain; entering safety block");
+        stop_exploration_session("SAFETY_BLOCKED_ACTION_SUBMISSION_UNCERTAIN");
+        return;
+      }
     }
     clear_active_goal_state();
     callbacks.log_error(error_message.empty() ? "Frontier goal was rejected" : error_message);
@@ -1371,6 +1402,14 @@ void FrontierExplorerCore::goal_response_callback(
   goal_handle = received_goal_handle;
   mark_dispatch_state(dispatch_id, GoalLifecycleState::ACTIVE);
   set_goal_state(GoalLifecycleState::ACTIVE);
+  if (!exploration_enabled) {
+    // Stop has priority over a late goal acceptance.  The reset path may have
+    // removed the dispatch context, but the accepted handle still must be
+    // canceled before any result can reopen scheduling.
+    pending_cancel_reason = "STOP_BEFORE_GOAL_ACCEPTANCE";
+    issue_active_goal_cancel();
+    return;
+  }
   if (context.has_value() && context->goal_kind == "return_to_start") {
     callbacks.log_info("Return-to-start goal accepted");
   } else if (context.has_value() && context->goal_kind == "suppressed_return_to_start") {
@@ -1466,7 +1505,8 @@ void FrontierExplorerCore::get_result_callback(
   if (goal_kind == "tag_ch2_refinement" &&
     (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED ||
     status == action_msgs::msg::GoalStatus::STATUS_ABORTED ||
-    status == action_msgs::msg::GoalStatus::STATUS_CANCELED))
+    status == action_msgs::msg::GoalStatus::STATUS_CANCELED) &&
+    !tag_ch2_preemption_pending_)
   {
     // Only a trusted terminal callback closes the opportunity.  Sending the
     // request or receiving a goal handle does not reset its local budget.
@@ -1479,6 +1519,16 @@ void FrontierExplorerCore::get_result_callback(
 
   if (!exploration_enabled) {
     clear_post_goal_wait_state();
+    return;
+  }
+
+  if (tag_ch2_preemption_pending_) {
+    // Preserve the existing opportunity and attempt budget across the old
+    // goal's terminal callback.  The next request is the sole TAG_CH2
+    // preemption continuation and uses the normal decision identity path.
+    tag_ch2_preemption_pending_ = false;
+    clear_post_goal_wait_state();
+    try_send_next_goal();
     return;
   }
 

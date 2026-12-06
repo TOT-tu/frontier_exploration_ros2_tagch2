@@ -392,16 +392,43 @@ TEST(PreemptionFlowTests, BlockedGoalReplacementLogsSkipVerb)
   EXPECT_FALSE(dispatch_description.empty());
 }
 
-TEST(PreemptionFlowTests, TagCh2PreemptionUsesActiveTagPolicyInsteadOfNativePolicy)
+TEST(PreemptionFlowTests, TagCh2PreemptionReentersUnifiedTagDecisionAfterTrustedCancel)
 {
   auto core = make_preemption_core();
   auto fake_handle = std::make_shared<FakeGoalHandle>();
   core->goal_handle = fake_handle;
+  int tag_decision_requests = 0;
+  std::uint64_t requested_decision_id = 0;
   auto native = std::make_shared<RecordingSelectionPolicy>();
-  auto tag = std::make_shared<RecordingSelectionPolicy>();
+  auto tag = std::make_shared<TagCh2SelectionPolicy>(
+    [&tag_decision_requests, &requested_decision_id](
+    std::uint64_t decision_id, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++tag_decision_requests;
+      requested_decision_id = decision_id;
+      return true;
+    });
   core->params.selection_policy = native;
   core->params.tag_ch2_decision_mode = "tag_ch2_refinement";
   core->params.tag_ch2_selection_policy = tag;
+  core->callbacks.request_tag_ch2_decision =
+    [&tag_decision_requests, &requested_decision_id](
+    std::uint64_t decision_id, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++tag_decision_requests;
+      requested_decision_id = decision_id;
+      return true;
+    };
+  core->exploration_enabled = true;
+  core->decision_map = OccupancyGrid2d(build_grid(20, 20, 0));
+  core->decision_map_generation = 1;
+  FrontierSnapshot preemption_snapshot;
+  preemption_snapshot.frontiers = {make_frontier(8.0, 8.0)};
+  preemption_snapshot.robot_map_cell = {0, 0};
+  preemption_snapshot.map_generation = 1;
+  preemption_snapshot.decision_map_generation = 1;
+  preemption_snapshot.costmap_generation = 1;
+  preemption_snapshot.local_costmap_generation = 1;
+  preemption_snapshot.min_goal_distance = core->params.frontier_candidate_min_goal_distance_m;
+  core->frontier_snapshot = preemption_snapshot;
   auto blocked_costmap = build_grid(20, 20, 0);
   set_cell(blocked_costmap, 1, 1, 100);
   core->costmap = OccupancyGrid2d(blocked_costmap);
@@ -416,10 +443,23 @@ TEST(PreemptionFlowTests, TagCh2PreemptionUsesActiveTagPolicyInsteadOfNativePoli
 
   core->consider_preempt_active_goal("map");
 
-  EXPECT_EQ(tag->request_count, 1);
+  // TAG preemption first cancels the old goal; it must not invoke the policy
+  // directly with the legacy "preemption" identity.
+  EXPECT_EQ(tag_decision_requests, 0);
   EXPECT_EQ(native->request_count, 0);
-  EXPECT_EQ(tag->last_trigger, SelectionTrigger::PREEMPTION_RESELECTION);
   EXPECT_EQ(fake_handle->cancel_calls, 1);
+
+  core->get_result_callback(
+    core->current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_CANCELED,
+    0,
+    "");
+
+  // The trusted terminal re-enters the ordinary TAG decision path, which
+  // owns the production Session/Batch/Decision identity.
+  EXPECT_EQ(tag_decision_requests, 1);
+  EXPECT_GT(requested_decision_id, 0U);
+  EXPECT_TRUE(core->tag_ch2_waiting_decision());
 }
 
 TEST(PreemptionFlowTests, DispatchSkipsBlockedFrontierAndUsesNextSequenceTarget)

@@ -51,6 +51,7 @@ public:
     const FrontierLike & frontier)
   {
     node.latest_tag_ch2_batch_ = batch;
+    node.latest_tag_ch2_source_indices_ = {7U};
     node.core_->exploration_enabled = true;
     node.core_->tag_ch2_waiting_decision_ = true;
     node.core_->tag_ch2_active_decision_id_ = decision_id;
@@ -366,8 +367,11 @@ TEST(ControlCoreSessionTests, TagCh2UncertainActionSubmissionStopsWithoutNewDeci
   selected.header.frame_id = "map";
   selected.pose = make_pose(2.0, 2.0);
   ASSERT_TRUE(core.accept_tag_ch2_decision(1, 0, selected, "ONLINE_SELECTED", "test", "s", 1, 0));
+  EXPECT_EQ(core.current_dispatch_id, 1);
+  EXPECT_EQ(core.active_goal_kind, "tag_ch2_refinement");
   const int requests_before_uncertain = request_calls;
-  core.goal_response_callback(1, nullptr, false, "SUBMISSION_UNCERTAIN: transport threw");
+  core.goal_response_callback(
+    core.current_dispatch_id, nullptr, false, "SUBMISSION_UNCERTAIN: transport threw");
   EXPECT_FALSE(core.exploration_enabled);
   EXPECT_EQ(request_calls, requests_before_uncertain);
 }
@@ -712,6 +716,21 @@ TEST_F(FrontierControlNodeTests, CurrentUnconfirmedTagCh2ResultsSafetyBlockProdu
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
   }
+}
+
+TEST_F(FrontierControlNodeTests, RejectsTagCh2SourceSequenceMappingMismatch)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
+  auto result = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true, 11U);
+  result.selected_source_index = 77U;
+  FrontierExplorerNodeTestAccess::receive(*node_, result);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::goal_in_progress(*node_));
 }
 
 TEST_F(FrontierControlNodeTests, BaselineModeRequiresExplicitRawOnlyQualification)

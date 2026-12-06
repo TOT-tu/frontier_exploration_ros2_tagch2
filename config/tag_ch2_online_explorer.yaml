@@ -10,9 +10,18 @@ frontier_explorer:
     global_frame: map
     robot_base_frame: base_footprint
     frontier_map_optimization_enabled: true
-    escape_enabled: false
-    goal_preemption_enabled: false
-    post_goal_settle_enabled: true
+    # Native Benchmark execution defaults are shared by all three research
+    # strategies.  Strategy selection and query budget remain TAG-specific
+    # below; lifecycle and frontier geometry must not silently diverge.
+    escape_enabled: true
+    goal_preemption_enabled: true
+    post_goal_settle_enabled: false
+    return_to_start_on_complete: false
+    frontier_candidate_min_goal_distance_m: 0.8
+    frontier_selection_min_distance: 0.8
+    frontier_visit_tolerance: 0.40
+    occ_threshold: 65
+    dp_planning_horizon: 8
     tag_ch2_candidate_export_enabled: true
     tag_ch2_candidate_export_topic: /explore/tag_ch2/frontier_batch
     tag_ch2_candidate_export_qos_depth: 10
