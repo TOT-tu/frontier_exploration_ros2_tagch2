@@ -96,7 +96,7 @@ struct FrontierExplorerCoreParams
   // Optional strategy implementation. When unset, the core installs the native
   // MRTSP adapter; TAG policies are migrated through the same contract later.
   std::shared_ptr<IFrontierSelectionPolicy> selection_policy;
-  std::shared_ptr<TagCh2SelectionPolicy> tag_ch2_selection_policy;
+  std::shared_ptr<IFrontierSelectionPolicy> tag_ch2_selection_policy;
   std::string map_topic{"map"};
   std::string costmap_topic{"global_costmap/costmap"};
   std::string local_costmap_topic{"local_costmap/costmap"};
@@ -162,6 +162,7 @@ struct FrontierExplorerCoreParams
   bool tag_ch2_candidate_export_enabled{false};
   std::string tag_ch2_candidate_export_session_id{"UNSPECIFIED"};
   std::string tag_ch2_decision_mode{"original_mrtsp"};
+  std::string tag_ch2_selection_strategy{"two_stage_ours"};
   bool tag_ch2_baseline_fallback_enabled{false};
 };
 

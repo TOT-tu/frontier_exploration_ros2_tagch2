@@ -93,6 +93,15 @@ public:
     SelectionCompletionCallback callback) = 0;
 
   virtual void cancel_selection(const SelectionIdentity & identity) = 0;
+
+  // Optional completion hook for externally computed asynchronous policies.
+  // Synchronous policies return false and need no external completion.
+  virtual bool complete_selection(
+    std::uint64_t, std::uint32_t, const std::string &, const std::string &,
+    const std::optional<geometry_msgs::msg::PoseStamped> & = std::nullopt)
+  {
+    return false;
+  }
 };
 
 // Adapter for the already-tested native MRTSP implementation. It deliberately
@@ -284,6 +293,67 @@ private:
   Requester requester_;
   std::mutex mutex_;
   std::unordered_map<std::uint64_t, Pending> pending_;
+};
+
+// Strategy-labelled adapters share the same transport bridge.  The algorithm
+// implementation remains in tag_ch2_path_refinement; these adapters only bind
+// an explicit strategy identity and budget contract to the frozen request.
+class HeuristicDpPolicy final : public IFrontierSelectionPolicy
+{
+public:
+  explicit HeuristicDpPolicy(TagCh2SelectionPolicy::Requester requester)
+  : bridge_(std::move(requester)) {}
+
+  void request_selection(FrontierSelectionContext context,
+    SelectionCompletionCallback callback) override
+  {
+    context.parameter_identity = "HEURISTIC_DP_BQ0:" + context.parameter_identity;
+    bridge_.request_selection(std::move(context), std::move(callback));
+  }
+
+  void cancel_selection(const SelectionIdentity & identity) override
+  {
+    bridge_.cancel_selection(identity);
+  }
+
+  bool complete_selection(std::uint64_t request_id, std::uint32_t source_index,
+    const std::string & status, const std::string & reason,
+    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt)
+  {
+    return bridge_.complete_selection(request_id, source_index, status, reason, goal);
+  }
+
+private:
+  TagCh2SelectionPolicy bridge_;
+};
+
+class RiskSensitiveRefinementPolicy final : public IFrontierSelectionPolicy
+{
+public:
+  explicit RiskSensitiveRefinementPolicy(TagCh2SelectionPolicy::Requester requester)
+  : bridge_(std::move(requester)) {}
+
+  void request_selection(FrontierSelectionContext context,
+    SelectionCompletionCallback callback) override
+  {
+    context.parameter_identity = "TWO_STAGE_OURS_BQ3:" + context.parameter_identity;
+    bridge_.request_selection(std::move(context), std::move(callback));
+  }
+
+  void cancel_selection(const SelectionIdentity & identity) override
+  {
+    bridge_.cancel_selection(identity);
+  }
+
+  bool complete_selection(std::uint64_t request_id, std::uint32_t source_index,
+    const std::string & status, const std::string & reason,
+    const std::optional<geometry_msgs::msg::PoseStamped> & goal = std::nullopt)
+  {
+    return bridge_.complete_selection(request_id, source_index, status, reason, goal);
+  }
+
+private:
+  TagCh2SelectionPolicy bridge_;
 };
 
 }  // namespace frontier_exploration_ros2

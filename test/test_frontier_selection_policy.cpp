@@ -88,5 +88,35 @@ TEST(FrontierSelectionPolicy, InvalidIdentityNeverCallsSelector)
   EXPECT_EQ(output.reason, "INVALID_SELECTION_CONTEXT");
 }
 
+TEST(FrontierSelectionPolicy, StrategyAdaptersPreserveExternalCompletionContract)
+{
+  std::uint64_t heuristic_id = 0U;
+  HeuristicDpPolicy heuristic([&](std::uint64_t id, const auto &, const auto &) {
+    heuristic_id = id;
+    return true;
+  });
+  bool heuristic_completed = false;
+  heuristic.request_selection(context(), [&](PolicySelectionResult result) {
+    heuristic_completed = result.accepted;
+    EXPECT_NE(result.identity.session_id, "");
+  });
+  ASSERT_EQ(heuristic_id, 11U);
+  EXPECT_TRUE(heuristic.complete_selection(11U, 0U, "ONLINE_SELECTED", "zero-query"));
+  EXPECT_TRUE(heuristic_completed);
+
+  std::uint64_t ours_id = 0U;
+  RiskSensitiveRefinementPolicy ours([&](std::uint64_t id, const auto &, const auto &) {
+    ours_id = id;
+    return true;
+  });
+  bool ours_completed = false;
+  ours.request_selection(context(), [&](PolicySelectionResult result) {
+    ours_completed = result.accepted;
+  });
+  ASSERT_EQ(ours_id, 11U);
+  EXPECT_TRUE(ours.complete_selection(11U, 1U, "ONLINE_SELECTED", "two-stage"));
+  EXPECT_TRUE(ours_completed);
+}
+
 }  // namespace
 }  // namespace frontier_exploration_ros2

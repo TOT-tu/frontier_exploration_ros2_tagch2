@@ -202,6 +202,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("episode_boundary_event_topic", "/explore/episode_boundary_event");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
+  this->declare_parameter<std::string>("tag_ch2_selection_strategy", "two_stage_ours");
   this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
@@ -313,11 +314,17 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   }
   params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
   params_.tag_ch2_decision_mode = this->get_parameter("tag_ch2_decision_mode").as_string();
+  params_.tag_ch2_selection_strategy = this->get_parameter("tag_ch2_selection_strategy").as_string();
   params_.tag_ch2_baseline_fallback_enabled = this->get_parameter(
     "tag_ch2_baseline_fallback_enabled").as_bool();
   if (params_.tag_ch2_decision_mode != "original_mrtsp" &&
     params_.tag_ch2_decision_mode != "tag_ch2_refinement") {
     throw std::invalid_argument("tag_ch2_decision_mode must be original_mrtsp or tag_ch2_refinement");
+  }
+  if (params_.tag_ch2_selection_strategy != "heuristic_dp" &&
+    params_.tag_ch2_selection_strategy != "two_stage_ours") {
+    throw std::invalid_argument(
+      "tag_ch2_selection_strategy must be heuristic_dp or two_stage_ours");
   }
   params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
     make_candidate_export_session_id() : "DISABLED";
@@ -459,8 +466,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       return this->requestTagCh2Decision(decision_id, pose, sequence);
     };
   if (params_.tag_ch2_decision_mode == "tag_ch2_refinement") {
-    params_.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
-      callbacks.request_tag_ch2_decision);
+    if (params_.tag_ch2_selection_strategy == "heuristic_dp") {
+      params_.tag_ch2_selection_policy = std::make_shared<HeuristicDpPolicy>(
+        callbacks.request_tag_ch2_decision);
+    } else {
+      params_.tag_ch2_selection_policy = std::make_shared<RiskSensitiveRefinementPolicy>(
+        callbacks.request_tag_ch2_decision);
+    }
   }
   callbacks.on_exploration_complete = [this]() {
       if (!episode_frontier_exhausted_published_) {
