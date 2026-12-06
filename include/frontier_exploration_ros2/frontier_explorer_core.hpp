@@ -343,6 +343,15 @@ public:
     const std::string & description,
     bool bypass_min_distance_dispatch = false);
 
+  // Dispatch a TAG_CH2-selected frontier through the same goal construction
+  // and safety path as Original MRTSP.  The decision result carries only a
+  // frozen endpoint echo; the live frontier identity is authoritative here.
+  bool send_selected_frontier_goal(
+    const FrontierLike & frontier,
+    const geometry_msgs::msg::Pose & current_pose,
+    const std::string & status,
+    const std::string & reason);
+
   void dispatch_goal_request(
     const std::string & action_name,
     const geometry_msgs::msg::PoseStamped & goal_pose,
@@ -513,6 +522,10 @@ public:
   std::uint64_t tag_ch2_decision_sequence_{0U};
   std::uint64_t tag_ch2_active_decision_id_{0U};
   FrontierSequence tag_ch2_pending_frontier_sequence_;
+  // Request-time pose is a bounded fallback for transports whose TF callback
+  // is temporarily unavailable at result delivery.  It is never used to
+  // construct the endpoint; Explorer's unified builder still does that.
+  std::optional<geometry_msgs::msg::Pose> tag_ch2_pending_robot_pose_;
   // Bounded attempts belong to a navigation opportunity, not to a decision
   // or batch identity. They reset only after a valid goal is dispatched or a
   // new exploration session starts.

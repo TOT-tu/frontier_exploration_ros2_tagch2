@@ -217,6 +217,7 @@ void FrontierExplorerCore::try_send_next_goal()
       tag_ch2_waiting_decision_ = true;
       tag_ch2_active_decision_id_ = decision_id;
       tag_ch2_pending_frontier_sequence_ = frontier_sequence;
+      tag_ch2_pending_robot_pose_ = *current_pose;
       callbacks.log_info("TAG_CH2 decision requested; original MRTSP dispatch is suspended");
       return;
     }
@@ -268,6 +269,22 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
     return false;
   }
   const auto frontier = tag_ch2_pending_frontier_sequence_[sequence_index];
+  auto current_pose = callbacks.get_current_pose();
+  if (!current_pose.has_value()) {
+    current_pose = tag_ch2_pending_robot_pose_;
+  }
+  if (!current_pose.has_value() || !map.has_value() || !costmap.has_value()) {
+    callbacks.log_warn("Rejected TAG_CH2 goal: live Explorer pose/map/costmap unavailable");
+    cancel_tag_ch2_decision("LIVE_DISPATCH_CONTEXT_UNAVAILABLE");
+    return false;
+  }
+  if (const auto cost_status = frontier_cost_status(std::optional<FrontierLike>{frontier});
+    cost_status.has_value())
+  {
+    callbacks.log_warn("Rejected TAG_CH2 frontier before unified dispatch: " + *cost_status);
+    cancel_tag_ch2_decision("TAG_CH2_SELECTED_FRONTIER_BLOCKED");
+    return false;
+  }
   pending_tag_ch2_dispatch_context_ = TagCh2DispatchContext{
     session_id,
     batch_id,
@@ -279,10 +296,25 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
-  const bool sent = send_pose_goal(
-    goal_pose, "tag_ch2_refinement", frontier, {},
-    "Sending TAG_CH2 decision goal (" + status + "): " + reason);
-  return sent;
+  tag_ch2_pending_robot_pose_.reset();
+  return send_selected_frontier_goal(frontier, *current_pose, status, reason);
+}
+
+bool FrontierExplorerCore::send_selected_frontier_goal(
+  const FrontierLike & frontier,
+  const geometry_msgs::msg::Pose & current_pose,
+  const std::string & status,
+  const std::string & reason)
+{
+  // TAG_CH2 chooses the identity; Explorer owns the final safe pose, including
+  // the near-target adjustment and current-map/costmap checks.
+  const auto goal_pose = build_dispatch_goal_pose(frontier, current_pose, false);
+  if (debug_outputs_enabled()) {
+    callbacks.publish_selected_frontier_pose(goal_pose);
+  }
+  return send_pose_goal(
+    goal_pose, "tag_ch2_refinement", frontier, {frontier},
+    "Sending TAG_CH2 unified frontier goal (" + status + "): " + reason);
 }
 
 void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
@@ -291,6 +323,7 @@ void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
+  tag_ch2_pending_robot_pose_.reset();
   // Cancellation is not a new navigation opportunity; retain the local
   // attempt count across changing decision/batch identities.
   callbacks.log_warn("TAG_CH2 decision cancelled: " + reason);
@@ -313,6 +346,7 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
+  tag_ch2_pending_robot_pose_.reset();
   tag_ch2_decision_attempt_count_ = 0U;
   tag_ch2_baseline_fallback_pending_ = false;
   tag_ch2_baseline_fallback_used_ = false;

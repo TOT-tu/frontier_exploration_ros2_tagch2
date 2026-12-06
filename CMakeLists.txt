@@ -226,6 +226,21 @@ if(BUILD_TESTING)
     nav_msgs
   )
 
+  ament_add_gtest(test_unified_navigation_dispatch
+    test/test_unified_navigation_dispatch.cpp
+  )
+  target_link_libraries(test_unified_navigation_dispatch
+    ${PROJECT_NAME}_core
+  )
+  target_include_directories(test_unified_navigation_dispatch PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  ament_target_dependencies(test_unified_navigation_dispatch
+    action_msgs
+    geometry_msgs
+    nav_msgs
+  )
+
   ament_add_gtest(test_preemption_flow
     test/test_preemption_flow.cpp
   )

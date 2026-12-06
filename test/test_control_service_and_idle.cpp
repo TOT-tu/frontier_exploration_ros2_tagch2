@@ -55,6 +55,19 @@ public:
     node.core_->tag_ch2_waiting_decision_ = true;
     node.core_->tag_ch2_active_decision_id_ = decision_id;
     node.core_->tag_ch2_pending_frontier_sequence_ = {frontier};
+    geometry_msgs::msg::Pose request_pose;
+    request_pose.orientation.w = 1.0;
+    node.core_->tag_ch2_pending_robot_pose_ = request_pose;
+    nav_msgs::msg::OccupancyGrid map_msg;
+    map_msg.info.width = 10U;
+    map_msg.info.height = 10U;
+    map_msg.info.resolution = 1.0;
+    map_msg.info.origin.orientation.w = 1.0;
+    map_msg.data.assign(100U, 0);
+    node.core_->map = OccupancyGrid2d(map_msg);
+    node.core_->decision_map = OccupancyGrid2d(map_msg);
+    node.core_->costmap = OccupancyGrid2d(map_msg);
+    node.core_->local_costmap = OccupancyGrid2d(map_msg);
     node.core_->tag_ch2_navigation_opportunity_id_ = 9U;
     node.core_->tag_ch2_decision_attempt_count_ = 1U;
     node.core_->tag_ch2_navigation_opportunity_active_ = true;
@@ -294,7 +307,9 @@ TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBo
   EXPECT_EQ(dispatched.tag_ch2_selected_source_index, 3U);
   EXPECT_GT(dispatched.tag_ch2_navigation_opportunity_id, 0U);
   EXPECT_EQ(dispatched.tag_ch2_decision_attempt_index, 1U);
-  EXPECT_DOUBLE_EQ(dispatched.goal_pose.pose.position.x, 4.0);
+  // The result Pose is only a frozen endpoint echo.  Explorer reconstructs
+  // the final navigation pose from the selected frontier identity.
+  EXPECT_DOUBLE_EQ(dispatched.goal_pose.pose.position.x, 2.0);
 }
 
 TEST(ControlCoreSessionTests, TagCh2CancelInvalidatesPendingDecision)
