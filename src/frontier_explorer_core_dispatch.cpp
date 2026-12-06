@@ -816,7 +816,8 @@ if (!active_goal_cost_status.has_value()) {
   }
   if (visible_reveal_gain_exhausted) {
     last_low_gain_reselection_time_ns = now_ns;
-
+    // TAG_CH2 keeps its trusted-terminal gate: its decision callback must not
+    // be created while the previous navigation lifecycle is still active.
     if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
       callbacks.request_tag_ch2_decision) {
       if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
@@ -826,17 +827,9 @@ if (!active_goal_cost_status.has_value()) {
       request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL");
       return;
     }
-
-    const std::string visible_gain_preemption_reason =
-    visible_reveal_length.has_value() ?
-    "active frontier visible reveal gain exhausted at target pose (visible=" +
-    detail::format_meters(*visible_reveal_length) + ", required=" +
-    detail::format_meters(params.goal_preemption_lidar_min_reveal_length_m) +
-    "); canceling active goal and deferring frontier reselection until the next map refresh" :
-    "active frontier visible reveal gain could not be evaluated; canceling active goal and deferring frontier reselection until the next map refresh";
-
-  request_active_goal_cancel(visible_gain_preemption_reason);
-  return;
+    // A single low-gain observation is not sufficient to cancel the active
+    // goal. Continue through the normal policy-selection path below so the
+    // selected replacement is checked by has_stable_replacement_candidate().
   }
 
   // TAG_CH2 preemption must close the old navigation lifecycle first.  Once
@@ -949,6 +942,11 @@ if (!active_goal_cost_status.has_value()) {
         are_frontier_sequences_equivalent(result.ordered_frontiers, active_goal_frontiers))
       {
         reset_replacement_candidate_tracking();
+        return;
+      }
+      if (!has_stable_replacement_candidate(result.ordered_frontiers)) {
+        callbacks.log_debug(
+          "Replacement candidate observed but not yet stable; retaining active goal");
         return;
       }
       const std::string reason = active_goal_cost_status.value_or(

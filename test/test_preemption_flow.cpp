@@ -784,7 +784,9 @@ TEST(PreemptionFlowTests, PreemptionCancelsActiveGoalAndDefersReselectionWhenSet
 
   EXPECT_EQ(dispatch_calls, 0);
   EXPECT_EQ(fake_handle->cancel_calls, 1);
-  EXPECT_TRUE(core.pending_frontier_sequence.empty());
+  // A stable replacement is now retained until the trusted cancel/result
+  // lifecycle advances; post-goal settle must not discard the replacement.
+  EXPECT_FALSE(core.pending_frontier_sequence.empty());
   EXPECT_FALSE(core.awaiting_map_refresh);
   EXPECT_FALSE(core.post_goal_settle_active);
 }
@@ -995,17 +997,18 @@ TEST(PreemptionFlowTests, VisibleGainGateSkipsSmallClusterEvenBelowMinRevealThre
   EXPECT_TRUE(core->pending_frontier_sequence.empty());
 }
 
-TEST(PreemptionFlowTests, VisibleGainExhaustionCancelsAndDefersSnapshotReselection)
+TEST(PreemptionFlowTests, VisibleGainExhaustionUsesStableSnapshotReplacement)
 {
   auto core = make_preemption_core();
   auto fake_handle = std::make_shared<FakeGoalHandle>();
   core->goal_handle = fake_handle;
+  core->params.selection_policy = std::make_shared<RecordingSelectionPolicy>();
   core->params.goal_preemption_enabled = true;
   core->params.goal_preemption_lidar_range_m = 4.0;
   core->params.goal_preemption_lidar_fov_deg = 90.0;
   core->params.goal_preemption_lidar_ray_step_deg = 1.0;
   core->params.goal_preemption_lidar_min_reveal_length_m = 0.5;
-  core->replacement_required_hits = 1;
+  core->replacement_required_hits = 2;
   const FrontierCandidate active_frontier{{4.0, 5.0}, {3.0, 5.0}, 8};
   core->active_goal_frontier = active_frontier;
   core->active_goal_frontiers = {*core->active_goal_frontier};
@@ -1036,24 +1039,34 @@ TEST(PreemptionFlowTests, VisibleGainExhaustionCancelsAndDefersSnapshotReselecti
 
   core->consider_preempt_active_goal("map");
 
-  EXPECT_EQ(frontier_search_calls, 0);
+  EXPECT_EQ(frontier_search_calls, 1);
   EXPECT_EQ(dispatch_calls, 0);
-  EXPECT_EQ(fake_handle->cancel_calls, 1);
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
   EXPECT_TRUE(core->pending_frontier_sequence.empty());
+
+  // Complete the second observation through the same replacement debounce
+  // helper used by the production policy callback.  The outer scheduler may
+  // suppress an identical snapshot after the first observation.
+  EXPECT_TRUE(core->has_stable_replacement_candidate(
+    FrontierSequence{make_frontier(8.0, 8.0, 8)}));
+
+  EXPECT_EQ(frontier_search_calls, 1);
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
 }
 
-TEST(PreemptionFlowTests, LowGainPreemptionCancelsWithoutSnapshotReselection)
+TEST(PreemptionFlowTests, LowGainPreemptionWaitsForStableReplacement)
 {
   auto core = make_preemption_core();
   auto fake_handle = std::make_shared<FakeGoalHandle>();
   core->goal_handle = fake_handle;
+  core->params.selection_policy = std::make_shared<RecordingSelectionPolicy>();
   core->params.goal_preemption_enabled = true;
   core->params.goal_preemption_min_interval_s = 0.5;
   core->params.goal_preemption_lidar_range_m = 4.0;
   core->params.goal_preemption_lidar_fov_deg = 90.0;
   core->params.goal_preemption_lidar_ray_step_deg = 1.0;
   core->params.goal_preemption_lidar_min_reveal_length_m = 0.5;
-  core->replacement_required_hits = 1;
+  core->replacement_required_hits = 2;
 
   const FrontierCandidate active_frontier{{4.0, 5.0}, {3.0, 5.0}, 8};
   core->active_goal_frontier = active_frontier;
@@ -1073,16 +1086,22 @@ TEST(PreemptionFlowTests, LowGainPreemptionCancelsWithoutSnapshotReselection)
     {
       frontier_search_calls += 1;
       FrontierSearchResult result;
-      result.frontiers = {active_frontier};
+      result.frontiers = {FrontierCandidate{{8.0, 8.0}, {8.0, 8.0}, 8}};
       result.robot_map_cell = {0, 0};
       return result;
     };
 
   core->consider_preempt_active_goal("map");
 
-  EXPECT_EQ(frontier_search_calls, 0);
-  EXPECT_EQ(fake_handle->cancel_calls, 1);
+  EXPECT_EQ(frontier_search_calls, 1);
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
   EXPECT_TRUE(core->pending_frontier_sequence.empty());
+
+  EXPECT_TRUE(core->has_stable_replacement_candidate(
+    FrontierSequence{make_frontier(8.0, 8.0, 8)}));
+
+  EXPECT_EQ(frontier_search_calls, 1);
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
 }
 
 TEST(PreemptionFlowTests, CompletionDistanceTreatsNearFrontierAsCompleteWithVisibleGainGate)
