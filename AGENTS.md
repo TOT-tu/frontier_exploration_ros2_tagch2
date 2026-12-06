@@ -16,6 +16,8 @@
 
 涉及真实 Docker、ROS、Gazebo、Nav2、Explorer 或参考查询的任务，开始执行前必须完整读取算法仓库的 `/home/robot/tag_ch2_ws/TAG_CH2_ROS_RUNTIME_GUIDE.md`（策略标记 `TAG_CH2_ROS_RUNTIME_POLICY_V2`）及当前任务对应的已验证运行入口，并执行适用的 G0—G8 门禁。启动前核对历史成功环境、实际镜像/挂载/图形认证和部署身份；图形预检失败不得启动Gazebo，禁止未经授权切换渲染模式。编译容器与仿真运行容器分离；实际Explorer Start前必须完成稳定readiness和身份检查。真实运行、正式 episode、Action 和恢复重试次数只由当前任务合同授权。本文档提交造成的仓库 HEAD 变化不改变冻结源码 revision、已部署二进制身份，也不授权重新构建 Explorer。
 
+正式ROS运行的Nav2生命周期准入统一使用Persistent GetState机制。E1/E2生产入口默认且必须使用`persistent`；正式Bookstore、Corridor及其它真实探索运行禁止使用反复启动`ros2 lifecycle get`的CLI方式作为准入依据。显式选择`cli`必须在启动Gazebo前拒绝，Persistent失败不得回退CLI、拼接历史ACTIVE响应或放宽Readiness条件。历史CLI结果仅可用于离线诊断。
+
 Bookstore 运行应优先复用运行指南冻结配置并记录差异；必须区分 `CONFIGURED_RMW` 与当前直接核查得到的 `ACTUAL_RMW`，没有现场证据时标记 `NOT_VERIFIED`。真实ROS验收前预检证据目录所有权、运行UID/GID和创建权限；重要日志必须可读、可哈希、可远程回读，Manifest中的摘要不能替代原始内容。Runner、状态来源或安全门禁变更必须通过真实生产入口及退出/清理路径验证。本规则不扩大Explorer Start、Action、正式episode、Pilot或重试授权，文档HEAD也不改变冻结运行源码SHA。
 
 ## Git 交付
