@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <chrono>
+#include <cmath>
+#include <iostream>
 
 #include "frontier_exploration_ros2/frontier_selection_policy.hpp"
+#include "frontier_exploration_ros2/frontier_explorer_core.hpp"
 
 namespace frontier_exploration_ros2
 {
@@ -80,6 +84,40 @@ TEST(FrontierSelectionPolicy, CancellationSuppressesLateCompletion)
   policy.cancel_selection(identity);
   EXPECT_FALSE(policy.complete_selection(identity.request_id, 0U, "ONLINE_SELECTED", "late"));
   EXPECT_EQ(callback_count, 0);
+}
+
+TEST(FrontierSelectionPolicy, ProductionSelectionTimingK4AndK8)
+{
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.debug_outputs_enabled = []() {return false;};
+  callbacks.log_debug = [](const std::string &) {};
+  FrontierExplorerCoreParams timing_params;
+  timing_params.dp_solver_candidate_limit = 8U;
+  timing_params.dp_planning_horizon = 4U;
+  FrontierExplorerCore core(timing_params, callbacks);
+  auto measure_native = [&](std::size_t count) {
+    FrontierSequence candidates;
+    for (std::size_t i = 0; i < count; ++i) {
+      candidates.push_back(candidate(1.0 + static_cast<double>(i)));
+    }
+    geometry_msgs::msg::Pose pose;
+    pose.orientation.w = 1.0;
+    const auto started = std::chrono::steady_clock::now();
+    FrontierSequence selected;
+    for (int repeat = 0; repeat < 3; ++repeat) {
+      selected = core.build_mrtsp_frontier_sequence(candidates, pose);
+    }
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - started).count();
+    EXPECT_GT(selected.size(), 0U);
+    EXPECT_LE(selected.size(), count);
+    return elapsed / 3.0;
+  };
+  const double k4_ms = measure_native(4U);
+  const double k8_ms = measure_native(8U);
+  std::cout << "selection_timing_ms K4=" << k4_ms << " K8=" << k8_ms << '\n';
+  EXPECT_TRUE(std::isfinite(k4_ms));
+  EXPECT_TRUE(std::isfinite(k8_ms));
 }
 
 TEST(FrontierSelectionPolicy, InvalidIdentityNeverCallsSelector)
