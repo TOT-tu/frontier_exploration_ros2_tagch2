@@ -115,9 +115,27 @@ TEST(FrontierSelectionPolicy, ProductionSelectionTimingK4AndK8)
   };
   const double k4_ms = measure_native(4U);
   const double k8_ms = measure_native(8U);
-  std::cout << "selection_timing_ms K4=" << k4_ms << " K8=" << k8_ms << '\n';
+  auto measure_bridge = [](auto & policy) {
+    const auto started = std::chrono::steady_clock::now();
+    for (std::uint64_t id = 1U; id <= 20U; ++id) {
+      auto request = context();
+      request.identity.request_id = id;
+      policy.request_selection(std::move(request), [](PolicySelectionResult) {});
+      EXPECT_TRUE(policy.complete_selection(id, 0U, "ONLINE_SELECTED", "timed"));
+    }
+    return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - started).count() / 20.0;
+  };
+  HeuristicDpPolicy heuristic([](std::uint64_t, const auto &, const auto &) {return true;});
+  RiskSensitiveRefinementPolicy ours([](std::uint64_t, const auto &, const auto &) {return true;});
+  const double heuristic_ms = measure_bridge(heuristic);
+  const double ours_ms = measure_bridge(ours);
+  std::cout << "selection_timing_ms K4=" << k4_ms << " K8=" << k8_ms <<
+    " heuristic_bridge=" << heuristic_ms << " ours_bridge=" << ours_ms << '\n';
   EXPECT_TRUE(std::isfinite(k4_ms));
   EXPECT_TRUE(std::isfinite(k8_ms));
+  EXPECT_TRUE(std::isfinite(heuristic_ms));
+  EXPECT_TRUE(std::isfinite(ours_ms));
 }
 
 TEST(FrontierSelectionPolicy, InvalidIdentityNeverCallsSelector)
