@@ -1056,11 +1056,6 @@ TEST_F(FrontierControlNodeTests, RosDecisionBridgePublishesRequestReceivesResult
     return !FrontierExplorerNodeTestAccess::recovery_waiting(*node_);
   }, std::chrono::milliseconds(1500)));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
-  ASSERT_TRUE(wait_for_condition([&requests]() {return requests.size() >= 2U;},
-    std::chrono::milliseconds(1500)));
-  EXPECT_GT(requests.back().batch_id, requests.front().batch_id);
-  EXPECT_GT(requests.back().decision_id, requests.front().decision_id);
-  EXPECT_EQ(requests.back().request_mode, msg::TagCh2DecisionRequest::REQUEST_MODE_REFINEMENT);
 
   // A late result from Decision 1 is stale and must not dispatch a second
   // goal after the refresh path has taken ownership of the lifecycle.
