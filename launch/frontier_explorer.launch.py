@@ -7,6 +7,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.actions import OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def _create_frontier_actions(context):
@@ -21,7 +22,10 @@ def _create_frontier_actions(context):
     map_qos_autodetect_timeout_s = LaunchConfiguration("map_qos_autodetect_timeout_s")
     costmap_qos_reliability = LaunchConfiguration("costmap_qos_reliability")
     episode_boundary_observation_enabled = LaunchConfiguration("episode_boundary_observation_enabled")
-    episode_boundary_episode_id = LaunchConfiguration("episode_boundary_episode_id")
+    episode_boundary_episode_id = ParameterValue(
+        LaunchConfiguration("episode_boundary_episode_id"),
+        value_type=str,
+    )
     episode_boundary_event_topic = LaunchConfiguration("episode_boundary_event_topic")
     def as_bool(value: str) -> bool:
         lowered = value.strip().lower()
