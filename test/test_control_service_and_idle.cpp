@@ -131,6 +131,16 @@ public:
     return node.core_->tag_ch2_baseline_fallback_pending();
   }
 
+  static std::size_t input_refresh_failure_count(const FrontierExplorerNode & node)
+  {
+    return node.core_->tag_ch2_input_refresh_failure_count();
+  }
+
+  static std::size_t nonrefresh_failure_count(const FrontierExplorerNode & node)
+  {
+    return node.core_->tag_ch2_recovery_failure_count();
+  }
+
   static std::string goal_uuid(const FrontierExplorerNode & node, int dispatch_id)
   {
     const auto found = node.navigate_goal_uuid_by_dispatch_.find(dispatch_id);
@@ -883,6 +893,62 @@ TEST_F(FrontierControlNodeTests, InputRefreshDoesNotSelectBaselineRequestMode)
   FrontierExplorerNodeTestAccess::receive(*node_, raw_only);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+}
+
+TEST_F(FrontierControlNodeTests, DuplicateInputRefreshResultDoesNotRepeatRecoveryAccounting)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 41U, make_frontier(2.0, 3.0, 10));
+  auto refresh = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED, true, 41U);
+  refresh.reason = "HARD_INVALIDATION:INITIAL_FREEZE_ACQUIRE:INPUT_REFRESH_REQUIRED:FORMAL_MAP_OR_COST_CHANGE";
+  refresh.recoverable_raw_cost_change = true;
+
+  FrontierExplorerNodeTestAccess::receive(*node_, refresh);
+  ASSERT_EQ(FrontierExplorerNodeTestAccess::input_refresh_failure_count(*node_), 1U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 0U);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::recovery_waiting(*node_));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 0);
+
+  FrontierExplorerNodeTestAccess::receive(*node_, refresh);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::input_refresh_failure_count(*node_), 1U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 0U);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::recovery_waiting(*node_));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 0);
+
+  auto newer_batch = batch;
+  newer_batch.batch_id = 43U;
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, newer_batch, 42U, make_frontier(2.0, 3.0, 10));
+  auto late = refresh;
+  late.batch_id = batch.batch_id;
+  late.decision_id = 41U;
+  FrontierExplorerNodeTestAccess::receive(*node_, late);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::input_refresh_failure_count(*node_), 1U);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 0);
+}
+
+TEST_F(FrontierControlNodeTests, DuplicateNonrefreshResultDoesNotRepeatFailureAccounting)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 51U, make_frontier(2.0, 3.0, 10));
+  auto failure = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 51U);
+  failure.recoverable_raw_cost_change = false;
+  failure.reason = "HARD_INVALIDATION:INITIAL_FREEZE_ACQUIRE:NONRECOVERABLE_CURRENCY_INVALIDATION";
+
+  FrontierExplorerNodeTestAccess::receive(*node_, failure);
+  ASSERT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 1U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::input_refresh_failure_count(*node_), 0U);
+  FrontierExplorerNodeTestAccess::receive(*node_, failure);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 1U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::input_refresh_failure_count(*node_), 0U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::current_dispatch_id(*node_), 0);
 }
 
 TEST_F(FrontierControlNodeTests, RestartRequiredRefreshesInputInsteadOfUsingOldGoal)
