@@ -865,40 +865,10 @@ if (!active_goal_cost_status.has_value()) {
   }
   if (visible_reveal_gain_exhausted) {
     last_low_gain_reselection_time_ns = now_ns;
-    // TAG_CH2 keeps its trusted-terminal gate: its decision callback must not
-    // be created while the previous navigation lifecycle is still active.
-    if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
-      callbacks.request_tag_ch2_decision) {
-      if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
-        return;
-      }
-      tag_ch2_preemption_pending_ = true;
-      request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL");
-      return;
-    }
     // A single low-gain observation is not sufficient to cancel the active
-    // goal. Continue through the normal policy-selection path below so the
-    // selected replacement is checked by has_stable_replacement_candidate().
+    // goal. Continue through the refreshed snapshot so TAG_CH2 can require a
+    // stable replacement before entering its trusted-terminal cancel path.
   }
-
-  // TAG_CH2 preemption must close the old navigation lifecycle first.  Once
-  // its terminal callback is trusted, try_send_next_goal() creates the next
-  // decision with the normal session/batch/decision/attempt identity chain.
-  // This prevents the legacy selection_request_sequence_ from being mixed
-  // with TAG_CH2 decision IDs and prevents a second policy request while the
-  // old goal is still active.
-  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
-    callbacks.request_tag_ch2_decision) {
-    if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
-      return;
-    }
-    tag_ch2_preemption_pending_ = true;
-    request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL");
-    return;
-  }
-
-  // THIS PART MIGHT BE PROBLEMATIC FOR CPU USAGE
-  // CHECK IN THE FUTURE
 
   FrontierSnapshot snapshot;
   try {
@@ -951,6 +921,57 @@ if (!active_goal_cost_status.has_value()) {
     // If the frontier still exists in the refreshed set, keep the active goal.
     reset_replacement_candidate_tracking();
     publish_frontier_markers(filtered_frontiers);
+    callbacks.log_info(
+      "PREEMPTION_SKIPPED_ACTIVE_GOAL_VALID dispatch_id=" +
+      std::to_string(current_dispatch_id) +
+      " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + active_goal_kind +
+      " map_generation=" + std::to_string(snapshot.map_generation) +
+      " candidate_batch_id=NOT_ASSIGNED");
+    return;
+  }
+
+  // TAG_CH2 must not cancel merely because a map callback arrived or visible
+  // gain fell below its threshold.  The refreshed snapshot is only evidence
+  // for whether a replacement may be needed; the actual replacement target
+  // is still selected later by the formal TAG_CH2 decision path.
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+    callbacks.request_tag_ch2_decision)
+  {
+    publish_frontier_markers(filtered_frontiers);
+    const bool blocked_goal_requires_cancel = active_goal_cost_status.has_value();
+    const bool stable_replacement = blocked_goal_requires_cancel ||
+      has_stable_replacement_candidate(filtered_frontiers);
+    if (!stable_replacement) {
+      callbacks.log_info(
+        "PREEMPTION_SKIPPED_NO_STABLE_REPLACEMENT dispatch_id=" +
+        std::to_string(current_dispatch_id) +
+        " session_id=" + params.tag_ch2_candidate_export_session_id +
+        " navigation_opportunity_id=" +
+        std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+        " goal_kind=" + active_goal_kind +
+        " map_generation=" + std::to_string(snapshot.map_generation) +
+        " candidate_batch_id=NOT_ASSIGNED");
+      return;
+    }
+    if (tag_ch2_preemption_pending_ || cancel_request_in_progress) {
+      return;
+    }
+    tag_ch2_preemption_pending_ = true;
+    const std::string reason = blocked_goal_requires_cancel ?
+      *active_goal_cost_status : "TAG_CH2_STABLE_REPLACEMENT_REQUIRED";
+    callbacks.log_info(
+      "PREEMPTION_REQUESTED dispatch_id=" + std::to_string(current_dispatch_id) +
+      " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + active_goal_kind +
+      " map_generation=" + std::to_string(snapshot.map_generation) +
+      " candidate_batch_id=NOT_ASSIGNED" +
+      " replacement_candidate_stable=true cancel_reason=" + reason);
+    request_active_goal_cancel("TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL: " + reason);
     return;
   }
 
@@ -1080,6 +1101,14 @@ void FrontierExplorerCore::issue_active_goal_cancel()
   cancel_request_in_progress = true;
   set_goal_state(GoalLifecycleState::CANCELING);
   callbacks.log_debug(reason);
+  callbacks.log_info(
+    "PREEMPTION_EVALUATED dispatch_id=" + std::to_string(current_dispatch_id) +
+    " session_id=" + params.tag_ch2_candidate_export_session_id +
+    " navigation_opportunity_id=" +
+    std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+    " goal_kind=" + active_goal_kind +
+    " map_generation=NOT_AVAILABLE candidate_batch_id=NOT_ASSIGNED" +
+    " cancel_reason=" + reason);
 
   const int dispatch_id = current_dispatch_id;
   // Bind cancel response to current dispatch to ignore late/stale acknowledgements.
@@ -1109,7 +1138,12 @@ void FrontierExplorerCore::cancel_response_callback(
     cancel_request_in_progress = false;
     tag_ch2_preemption_pending_ = false;
     set_goal_state(GoalLifecycleState::ACTIVE);
-    callbacks.log_warn("Failed to cancel active goal: " + error_message);
+    callbacks.log_warn("PREEMPTION_CANCEL_REJECTED dispatch_id=" +
+      std::to_string(dispatch_id) + " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + active_goal_kind + " map_generation=NOT_AVAILABLE" +
+      " candidate_batch_id=NOT_ASSIGNED error=" + error_message);
     return;
   }
 
@@ -1117,8 +1151,21 @@ void FrontierExplorerCore::cancel_response_callback(
     cancel_request_in_progress = false;
     tag_ch2_preemption_pending_ = false;
     set_goal_state(GoalLifecycleState::ACTIVE);
-    callbacks.log_warn("Active goal cancel request was not accepted");
+    callbacks.log_warn("PREEMPTION_CANCEL_REJECTED dispatch_id=" +
+      std::to_string(dispatch_id) + " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + active_goal_kind + " map_generation=NOT_AVAILABLE" +
+      " candidate_batch_id=NOT_ASSIGNED");
+    return;
   }
+
+  callbacks.log_info("PREEMPTION_CANCEL_ACCEPTED dispatch_id=" +
+    std::to_string(dispatch_id) + " session_id=" + params.tag_ch2_candidate_export_session_id +
+    " navigation_opportunity_id=" +
+    std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+    " goal_kind=" + active_goal_kind + " map_generation=NOT_AVAILABLE" +
+    " candidate_batch_id=NOT_ASSIGNED");
 }
 
 bool FrontierExplorerCore::dispatch_pending_frontier_goal(
@@ -1575,6 +1622,18 @@ void FrontierExplorerCore::get_result_callback(
     // preemption continuation and uses the normal decision identity path.
     tag_ch2_preemption_pending_ = false;
     clear_post_goal_wait_state();
+    callbacks.log_info("PREEMPTION_TRUSTED_TERMINAL dispatch_id=" +
+      std::to_string(dispatch_id) + " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + goal_kind + " map_generation=NOT_AVAILABLE" +
+      " candidate_batch_id=NOT_ASSIGNED");
+    callbacks.log_info("PREEMPTION_CONTINUATION_REQUESTED dispatch_id=" +
+      std::to_string(dispatch_id) + " session_id=" + params.tag_ch2_candidate_export_session_id +
+      " navigation_opportunity_id=" +
+      std::to_string(tag_ch2_navigation_opportunity_active_ ? tag_ch2_navigation_opportunity_id_ : 0U) +
+      " goal_kind=" + goal_kind + " map_generation=NOT_AVAILABLE" +
+      " candidate_batch_id=NOT_ASSIGNED");
     try_send_next_goal();
     return;
   }

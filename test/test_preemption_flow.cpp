@@ -462,6 +462,84 @@ TEST(PreemptionFlowTests, TagCh2PreemptionReentersUnifiedTagDecisionAfterTrusted
   EXPECT_TRUE(core->tag_ch2_waiting_decision());
 }
 
+TEST(PreemptionFlowTests, TagCh2KeepsActiveGoalAcrossRepeatedValidMapUpdates)
+{
+  auto core = make_preemption_core();
+  auto fake_handle = std::make_shared<FakeGoalHandle>();
+  core->goal_handle = fake_handle;
+  core->params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  int tag_decision_requests = 0;
+  core->callbacks.request_tag_ch2_decision = [&tag_decision_requests](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++tag_decision_requests;
+      return true;
+    };
+  const FrontierLike active_frontier = *core->active_goal_frontier;
+  core->callbacks.frontier_search = [active_frontier](
+    const geometry_msgs::msg::Pose &, const OccupancyGrid2d &, const OccupancyGrid2d &,
+    const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.frontiers = {active_frontier};
+      result.robot_map_cell = {0, 0};
+      return result;
+    };
+
+  for (int update = 0; update < 3; ++update) {
+    core->consider_preempt_active_goal("map");
+  }
+
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
+  EXPECT_EQ(tag_decision_requests, 0);
+  EXPECT_EQ(core->goal_state, GoalLifecycleState::ACTIVE);
+}
+
+TEST(PreemptionFlowTests, TagCh2RequiresStableReplacementBeforeCancel)
+{
+  auto core = make_preemption_core();
+  auto fake_handle = std::make_shared<FakeGoalHandle>();
+  core->goal_handle = fake_handle;
+  core->params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  core->replacement_required_hits = 2;
+  int tag_decision_requests = 0;
+  core->callbacks.request_tag_ch2_decision = [&tag_decision_requests](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++tag_decision_requests;
+      return true;
+    };
+  core->params.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
+    [&tag_decision_requests](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++tag_decision_requests;
+      return true;
+    });
+  core->callbacks.frontier_search = [](
+    const geometry_msgs::msg::Pose &, const OccupancyGrid2d &, const OccupancyGrid2d &,
+    const std::optional<OccupancyGrid2d> &, double, bool) {
+      FrontierSearchResult result;
+      result.frontiers = {make_frontier(8.0, 8.0, 10)};
+      result.robot_map_cell = {0, 0};
+      return result;
+    };
+
+  core->consider_preempt_active_goal("map");
+  EXPECT_EQ(fake_handle->cancel_calls, 0);
+  EXPECT_EQ(tag_decision_requests, 0);
+
+  core->consider_preempt_active_goal("map");
+  EXPECT_EQ(fake_handle->cancel_calls, 1);
+  EXPECT_EQ(tag_decision_requests, 0);
+  EXPECT_EQ(core->goal_state, GoalLifecycleState::CANCELING);
+
+  fake_handle->resolve_cancel(true);
+  core->get_result_callback(
+    core->current_dispatch_id,
+    action_msgs::msg::GoalStatus::STATUS_CANCELED,
+    0,
+    "");
+  EXPECT_EQ(tag_decision_requests, 1);
+  EXPECT_TRUE(core->tag_ch2_waiting_decision());
+}
+
 TEST(PreemptionFlowTests, DispatchSkipsBlockedFrontierAndUsesNextSequenceTarget)
 {
   FrontierExplorerCoreParams params;
