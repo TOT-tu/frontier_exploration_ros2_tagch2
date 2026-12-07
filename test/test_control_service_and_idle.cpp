@@ -514,11 +514,34 @@ TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChan
 
 TEST(ControlCoreSessionTests, InputRefreshFailureCounterIsSeparateFromDecisionAttempts)
 {
-  FrontierExplorerCore core(FrontierExplorerCoreParams{} , FrontierExplorerCoreCallbacks{});
-  EXPECT_EQ(core.tag_ch2_recovery_failure_count(), 0U);
-  core.record_tag_ch2_recovery_failure();
-  core.record_tag_ch2_recovery_failure();
-  EXPECT_EQ(core.tag_ch2_recovery_failure_count(), 2U);
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_input_refresh_max_consecutive_failures = 6U;
+  params.tag_ch2_input_refresh_max_wall_time_s = 8.0;
+  int64_t steady_now = 1'000'000'000;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.steady_now_ns = [&steady_now]() {return steady_now;};
+  FrontierExplorerCore core(params, callbacks);
+  EXPECT_EQ(core.tag_ch2_input_refresh_failure_count(), 0U);
+  core.record_tag_ch2_input_refresh_failure();
+  core.record_tag_ch2_input_refresh_failure();
+  EXPECT_EQ(core.tag_ch2_input_refresh_failure_count(), 2U);
+  EXPECT_FALSE(core.tag_ch2_input_refresh_budget_exhausted());
+  core.record_tag_ch2_input_refresh_failure();
+  core.record_tag_ch2_input_refresh_failure();
+  core.record_tag_ch2_input_refresh_failure();
+  core.record_tag_ch2_input_refresh_failure();
+  std::string reason;
+  EXPECT_TRUE(core.tag_ch2_input_refresh_budget_exhausted(&reason));
+  EXPECT_EQ(reason, "INPUT_REFRESH_COUNT_LIMIT");
+
+  FrontierExplorerCoreCallbacks time_callbacks;
+  time_callbacks.steady_now_ns = [&steady_now]() {return steady_now;};
+  FrontierExplorerCore time_limited(params, time_callbacks);
+  time_limited.record_tag_ch2_input_refresh_failure();
+  steady_now += 8'000'000'000;
+  reason.clear();
+  EXPECT_TRUE(time_limited.tag_ch2_input_refresh_budget_exhausted(&reason));
+  EXPECT_EQ(reason, "INPUT_REFRESH_WALL_TIME_LIMIT");
 }
 
 TEST(ControlCoreSessionTests, StartExplorationSessionResetsSessionState)
@@ -855,7 +878,7 @@ TEST_F(FrontierControlNodeTests, InputRefreshDoesNotSelectBaselineRequestMode)
   auto raw_only = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 32U);
   raw_only.status = msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED;
-  raw_only.reason = "HARD_INVALIDATION:FINAL_OUTPUT_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:RAW_COST_OR_GEOMETRY_CHANGED";
+  raw_only.reason = "HARD_INVALIDATION:FINAL_OUTPUT_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:FORMAL_MAP_OR_COST_CHANGE";
   raw_only.recoverable_raw_cost_change = true;
   FrontierExplorerNodeTestAccess::receive(*node_, raw_only);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
@@ -870,7 +893,7 @@ TEST_F(FrontierControlNodeTests, RestartRequiredRefreshesInputInsteadOfUsingOldG
     *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
   auto refresh = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED, true, 11U);
-  refresh.reason = "HARD_INVALIDATION:DECISION_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:RAW_COST_OR_GEOMETRY_CHANGED";
+  refresh.reason = "HARD_INVALIDATION:DECISION_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:FORMAL_MAP_OR_COST_CHANGE";
   refresh.recoverable_raw_cost_change = true;
   FrontierExplorerNodeTestAccess::receive(*node_, refresh);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
@@ -1023,7 +1046,7 @@ TEST_F(FrontierControlNodeTests, RosDecisionBridgePublishesRequestReceivesResult
     msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED, true, 62U);
   restart.reason =
     "HARD_INVALIDATION:FINAL_OUTPUT_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:" \
-    "RAW_COST_OR_GEOMETRY_CHANGED";
+    "FORMAL_MAP_OR_COST_CHANGE";
   restart.recoverable_raw_cost_change = true;
   result_pub->publish(restart);
   ASSERT_TRUE(wait_for_condition([this]() {
@@ -1033,6 +1056,11 @@ TEST_F(FrontierControlNodeTests, RosDecisionBridgePublishesRequestReceivesResult
     return !FrontierExplorerNodeTestAccess::recovery_waiting(*node_);
   }, std::chrono::milliseconds(1500)));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+  ASSERT_TRUE(wait_for_condition([&requests]() {return requests.size() >= 2U;},
+    std::chrono::milliseconds(1500)));
+  EXPECT_GT(requests.back().batch_id, requests.front().batch_id);
+  EXPECT_GT(requests.back().decision_id, requests.front().decision_id);
+  EXPECT_EQ(requests.back().request_mode, msg::TagCh2DecisionRequest::REQUEST_MODE_REFINEMENT);
 
   // A late result from Decision 1 is stale and must not dispatch a second
   // goal after the refresh path has taken ownership of the lifecycle.

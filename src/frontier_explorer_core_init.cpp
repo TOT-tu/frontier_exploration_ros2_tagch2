@@ -110,6 +110,12 @@ FrontierExplorerCore::FrontierExplorerCore(
   if (!callbacks.now_ns) {
     callbacks.now_ns = []() {return int64_t{0};};
   }
+  if (!callbacks.steady_now_ns) {
+    callbacks.steady_now_ns = []() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      };
+  }
   if (!callbacks.get_current_pose) {
     callbacks.get_current_pose = []() -> std::optional<geometry_msgs::msg::Pose> {return std::nullopt;};
   }

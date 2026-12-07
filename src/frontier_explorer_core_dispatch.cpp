@@ -37,6 +37,35 @@ std::shared_ptr<IFrontierSelectionPolicy> FrontierExplorerCore::active_selection
   return params.selection_policy;
 }
 
+void FrontierExplorerCore::record_tag_ch2_input_refresh_failure()
+{
+  if (!tag_ch2_input_refresh_started_steady_ns_) {
+    tag_ch2_input_refresh_started_steady_ns_ = callbacks.steady_now_ns();
+  }
+  ++tag_ch2_input_refresh_failure_count_;
+}
+
+bool FrontierExplorerCore::tag_ch2_input_refresh_budget_exhausted(std::string * reason) const
+{
+  const bool count_exhausted = tag_ch2_input_refresh_failure_count_ >=
+    params.tag_ch2_input_refresh_max_consecutive_failures;
+  bool time_exhausted = false;
+  if (tag_ch2_input_refresh_started_steady_ns_) {
+    const auto elapsed_ns = callbacks.steady_now_ns() -
+      *tag_ch2_input_refresh_started_steady_ns_;
+    time_exhausted = elapsed_ns >= static_cast<int64_t>(
+      params.tag_ch2_input_refresh_max_wall_time_s * 1.0e9);
+  }
+  if (reason) {
+    if (count_exhausted) {
+      *reason = "INPUT_REFRESH_COUNT_LIMIT";
+    } else if (time_exhausted) {
+      *reason = "INPUT_REFRESH_WALL_TIME_LIMIT";
+    }
+  }
+  return count_exhausted || time_exhausted;
+}
+
 void FrontierExplorerCore::try_send_next_goal()
 {
   // Main scheduler entrypoint: exits early unless maps, pose, and lifecycle gates are ready.
@@ -254,17 +283,21 @@ void FrontierExplorerCore::try_send_next_goal()
     }
     const bool baseline_fallback = params.tag_ch2_baseline_fallback_enabled &&
       tag_ch2_baseline_fallback_pending_;
-    const std::size_t max_attempts = params.tag_ch2_baseline_fallback_enabled ? 2U : 4U;
-    const bool recovery_bound_exhausted = tag_ch2_recovery_failure_count_ > 0U &&
-      tag_ch2_recovery_failure_count_ >= max_attempts;
+    std::string recovery_limit_reason;
+    const bool input_refresh_exhausted =
+      tag_ch2_input_refresh_failure_count_ > 0U &&
+      tag_ch2_input_refresh_budget_exhausted(&recovery_limit_reason);
+    const bool nonrefresh_exhausted = tag_ch2_nonrefresh_failure_count_ >= 2U;
     // Decision attempts are an audit identity, not a recovery-failure budget.
     // Normal preemption may create many valid decisions in one opportunity;
     // only consecutive inability to recover a valid result is bounded here.
-    if (recovery_bound_exhausted) {
+    if (input_refresh_exhausted || nonrefresh_exhausted) {
       callbacks.log_warn(
         "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
-        " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED)");
-      stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED");
+        " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED:" +
+        (input_refresh_exhausted ? recovery_limit_reason : "NONREFRESH_FAILURE_LIMIT") + ")");
+      stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" +
+        (input_refresh_exhausted ? recovery_limit_reason : "NONREFRESH_FAILURE_LIMIT"));
       return;
     }
     const auto decision_id = ++tag_ch2_decision_sequence_;
@@ -404,7 +437,9 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   if (dispatched) {
     // A trusted dispatch starts a fresh recovery window.  The lifetime query
     // budget remains owned by the online decision node and is never reset here.
-    tag_ch2_recovery_failure_count_ = 0U;
+    tag_ch2_input_refresh_failure_count_ = 0U;
+    tag_ch2_nonrefresh_failure_count_ = 0U;
+    tag_ch2_input_refresh_started_steady_ns_.reset();
   }
   return dispatched;
 }
@@ -457,7 +492,9 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_pending_robot_pose_.reset();
   tag_ch2_decision_attempt_count_ = 0U;
-  tag_ch2_recovery_failure_count_ = 0U;
+  tag_ch2_input_refresh_failure_count_ = 0U;
+  tag_ch2_nonrefresh_failure_count_ = 0U;
+  tag_ch2_input_refresh_started_steady_ns_.reset();
   tag_ch2_baseline_fallback_pending_ = false;
   tag_ch2_baseline_fallback_used_ = false;
   tag_ch2_navigation_opportunity_active_ = false;

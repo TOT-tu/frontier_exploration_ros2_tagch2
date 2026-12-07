@@ -46,6 +46,16 @@ namespace frontier_exploration_ros2
 
 namespace
 {
+bool input_refresh_result_reason(const std::string & reason)
+{
+  return reason.rfind("INPUT_REFRESH_REQUIRED:", 0) == 0 ||
+    reason.rfind("INITIAL_CURRENCY_INPUT_REFRESH_REQUIRED:", 0) == 0 ||
+    reason.rfind("RECOVERABLE_RAW_COST_CHANGE", 0) == 0;
+}
+}  // namespace
+
+namespace
+{
 
 #ifndef FRONTIER_EXPLORATION_SOURCE_REVISION
 #define FRONTIER_EXPLORATION_SOURCE_REVISION "UNKNOWN"
@@ -204,6 +214,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
   this->declare_parameter<std::string>("tag_ch2_selection_strategy", "two_stage_ours");
   this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
+  this->declare_parameter<int>("tag_ch2_input_refresh_max_consecutive_failures", 6);
+  this->declare_parameter<double>("tag_ch2_input_refresh_max_wall_time_s", 8.0);
   this->declare_parameter<bool>("tag_ch2_legacy_decision_path_enabled", false);
   this->declare_parameter<std::string>(
     "tag_ch2_candidate_export_topic", "explore/tag_ch2/frontier_batch");
@@ -320,6 +332,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     this->get_parameter("tag_ch2_legacy_decision_path_enabled").as_bool();
   params_.tag_ch2_baseline_fallback_enabled = this->get_parameter(
     "tag_ch2_baseline_fallback_enabled").as_bool();
+  params_.tag_ch2_input_refresh_max_consecutive_failures = static_cast<std::size_t>(std::max<std::int64_t>(
+    1, this->get_parameter("tag_ch2_input_refresh_max_consecutive_failures").as_int()));
+  params_.tag_ch2_input_refresh_max_wall_time_s = std::max(
+    0.001, this->get_parameter("tag_ch2_input_refresh_max_wall_time_s").as_double());
   if (params_.tag_ch2_decision_mode != "original_mrtsp" &&
     params_.tag_ch2_decision_mode != "tag_ch2_refinement") {
     throw std::invalid_argument("tag_ch2_decision_mode must be original_mrtsp or tag_ch2_refinement");
@@ -439,6 +455,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   // Core callbacks keep core logic independent from ROS transport and threading details.
   FrontierExplorerCoreCallbacks callbacks;
   callbacks.now_ns = [this]() {return this->get_clock()->now().nanoseconds();};
+  callbacks.steady_now_ns = []() {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
   callbacks.get_current_pose = [this]() {return this->getCurrentPose();};
   callbacks.get_current_pose_metadata = [this]() {return last_robot_pose_metadata_;};
   callbacks.wait_for_action_server = [this](double timeout_sec) {
@@ -1608,44 +1628,37 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
     if (message->baseline_fallback) {
-      core_->record_tag_ch2_recovery_failure();
+      core_->record_tag_ch2_nonrefresh_failure();
       core_->cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");
       core_->stop_exploration_session("BASELINE_FALLBACK_FAILED");
       return;
     }
-    // Only explicit machine-readable recovery categories may reopen a
-    // decision.  A terminal stage such as DECISION_CURRENCY_CHECK is not a
-    // reason by itself and must not be recovered by substring matching.
-    constexpr std::string_view recoverable_prefixes[] = {
-      "INITIAL_FREEZE_TRANSIENT_INVALIDATION",
-      "INITIAL_CURRENCY_NOT_CURRENT",
-      "INITIAL_FREEZE_PREPARATION_TIMEOUT",
-      "PREPARATION_TIMEOUT",
-      "RAW_COST_CONTENT_CHANGED",
-      "RECOVERABLE_PLANNING_FAILURE"};
-    const bool recoverable_reason = message->recoverable_raw_cost_change || std::any_of(
-      std::begin(recoverable_prefixes), std::end(recoverable_prefixes),
-      [message](std::string_view prefix) {
-        return message->reason.rfind(prefix, 0) == 0;
-      });
-    const bool recoverable = message->query_cleanup_confirmed &&
-      (message->recoverable_raw_cost_change ||
-      (!restart_required && recoverable_reason &&
-      (message->reason.rfind("PREPARATION_TIMEOUT", 0) == 0 ||
-       message->reason.rfind("INITIAL_FREEZE_PREPARATION_TIMEOUT", 0) == 0)));
-    if (!recoverable) {
-      core_->record_tag_ch2_recovery_failure();
+    // Only the typed result field opens the input-refresh path.  Terminal
+    // stage/reason text is diagnostic and cannot grant recovery by itself.
+    const bool input_refresh = message->recoverable_raw_cost_change &&
+      (restart_required || input_refresh_result_reason(message->reason));
+    if (!input_refresh) {
+      core_->record_tag_ch2_nonrefresh_failure();
+      publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
+        message->reason);
       core_->cancel_tag_ch2_decision(message->reason);
-      if (!message->query_cleanup_confirmed) {
-        core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
-      }
       return;
     }
     // Input refresh is a normal re-entry into the active TAG_CH2 strategy.
     // Baseline fallback is requested only by an explicit baseline request/result;
-    // never infer it from the legacy recoverable_raw_cost_change flag.
+    // never infer it from an input-refresh result.
+    core_->record_tag_ch2_input_refresh_failure();
+    std::string limit_reason;
+    if (core_->tag_ch2_input_refresh_budget_exhausted(&limit_reason)) {
+      publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
+        message->reason);
+      core_->cancel_tag_ch2_decision(message->reason);
+      core_->stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + limit_reason);
+      return;
+    }
     core_->set_tag_ch2_recovery_waiting(true);
-    core_->record_tag_ch2_recovery_failure();
+    publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
+      message->reason);
     core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
     if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
     tag_ch2_recovery_timer_ = this->create_wall_timer(
@@ -1665,7 +1678,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   {
     RCLCPP_WARN(this->get_logger(),
       "Rejecting TAG_CH2 result with source/sequence mapping mismatch");
-    core_->record_tag_ch2_recovery_failure();
+    core_->record_tag_ch2_nonrefresh_failure();
     core_->cancel_tag_ch2_decision("SOURCE_SEQUENCE_MAPPING_MISMATCH");
     return;
   }
@@ -1680,7 +1693,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     message->selected_goal.header.frame_id != latest_tag_ch2_batch_->header.frame_id ||
     !message->query_cleanup_confirmed) {
     RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result with invalid frozen endpoint or cleanup state");
-    core_->record_tag_ch2_recovery_failure();
+    core_->record_tag_ch2_nonrefresh_failure();
     core_->cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
     return;
   }
@@ -1697,7 +1710,7 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     // that cannot bind the current request is rejected; it must not fall back
     // to the legacy direct-accept path and accidentally bypass policy routing.
     RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result: policy completion was not accepted");
-    core_->record_tag_ch2_recovery_failure();
+    core_->record_tag_ch2_nonrefresh_failure();
     core_->cancel_tag_ch2_decision("POLICY_COMPLETION_NOT_ACCEPTED");
     return;
   }

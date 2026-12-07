@@ -164,12 +164,15 @@ struct FrontierExplorerCoreParams
   std::string tag_ch2_decision_mode{"original_mrtsp"};
   std::string tag_ch2_selection_strategy{"two_stage_ours"};
   bool tag_ch2_baseline_fallback_enabled{false};
+  std::size_t tag_ch2_input_refresh_max_consecutive_failures{6U};
+  double tag_ch2_input_refresh_max_wall_time_s{8.0};
 };
 
 // Host callbacks injected by the node wrapper (time, TF pose, action transport, logging).
 struct FrontierExplorerCoreCallbacks
 {
   std::function<int64_t()> now_ns;
+  std::function<int64_t()> steady_now_ns;
   std::function<std::optional<geometry_msgs::msg::Pose>()> get_current_pose;
   std::function<std::optional<FrontierRobotPoseMetadata>()> get_current_pose_metadata;
   std::function<bool(double timeout_sec)> wait_for_action_server;
@@ -239,12 +242,16 @@ public:
     const std::string & session_id = {}, std::uint64_t batch_id = 0U,
     std::uint32_t selected_source_index = 0U);
   void cancel_tag_ch2_decision(const std::string & reason);
-  // Records an input-invalid decision that may be retried without charging a
-  // previously successful navigation decision against the recovery bound.
-  // The counter is deliberately separate from decision_attempt_count_ so a
-  // normal preemption/goal lifecycle cannot consume all refresh retries.
-  void record_tag_ch2_recovery_failure() {++tag_ch2_recovery_failure_count_;}
-  std::size_t tag_ch2_recovery_failure_count() const {return tag_ch2_recovery_failure_count_;}
+  void record_tag_ch2_input_refresh_failure();
+  void record_tag_ch2_nonrefresh_failure() {++tag_ch2_nonrefresh_failure_count_;}
+  // Legacy test/diagnostic accessor retained; production scheduling uses the
+  // typed counters below.
+  void record_tag_ch2_recovery_failure() {record_tag_ch2_nonrefresh_failure();}
+  std::size_t tag_ch2_recovery_failure_count() const
+  {return tag_ch2_nonrefresh_failure_count_;}
+  std::size_t tag_ch2_input_refresh_failure_count() const
+  {return tag_ch2_input_refresh_failure_count_;}
+  bool tag_ch2_input_refresh_budget_exhausted(std::string * reason = nullptr) const;
 
   std::pair<double, double> frontier_position(const FrontierLike & frontier) const;
   std::pair<double, double> frontier_reference_point(const FrontierLike & frontier) const;
@@ -557,7 +564,9 @@ public:
   // new exploration session starts.
   std::uint64_t tag_ch2_navigation_opportunity_id_{0U};
   std::size_t tag_ch2_decision_attempt_count_{0U};
-  std::size_t tag_ch2_recovery_failure_count_{0U};
+  std::size_t tag_ch2_input_refresh_failure_count_{0U};
+  std::size_t tag_ch2_nonrefresh_failure_count_{0U};
+  std::optional<int64_t> tag_ch2_input_refresh_started_steady_ns_;
   bool tag_ch2_navigation_opportunity_active_{false};
   // Set after a TAG_CH2 preemption decision has been made and cleared only by
   // the trusted terminal callback of the old goal.  The next decision then
