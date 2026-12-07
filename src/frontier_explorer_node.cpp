@@ -46,11 +46,26 @@ namespace frontier_exploration_ros2
 
 namespace
 {
+bool has_reason_token(const std::string & reason, const std::string & token)
+{
+  std::size_t offset = reason.find(token);
+  while (offset != std::string::npos) {
+    const bool left_boundary = offset == 0U || reason[offset - 1U] == ':' ||
+      reason[offset - 1U] == '(' || reason[offset - 1U] == ' ';
+    const std::size_t end = offset + token.size();
+    const bool right_boundary = end == reason.size() || reason[end] == ':' ||
+      reason[end] == ')' || reason[end] == ' ';
+    if (left_boundary && right_boundary) {return true;}
+    offset = reason.find(token, offset + 1U);
+  }
+  return false;
+}
+
 bool input_refresh_result_reason(const std::string & reason)
 {
-  return reason.rfind("INPUT_REFRESH_REQUIRED:", 0) == 0 ||
-    reason.rfind("INITIAL_CURRENCY_INPUT_REFRESH_REQUIRED:", 0) == 0 ||
-    reason.rfind("RECOVERABLE_RAW_COST_CHANGE", 0) == 0;
+  return has_reason_token(reason, "INPUT_REFRESH_REQUIRED") ||
+    has_reason_token(reason, "INITIAL_CURRENCY_INPUT_REFRESH_REQUIRED") ||
+    has_reason_token(reason, "RECOVERABLE_RAW_COST_CHANGE");
 }
 }  // namespace
 
