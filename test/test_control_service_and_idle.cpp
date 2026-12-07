@@ -743,7 +743,7 @@ TEST_F(FrontierControlNodeTests, RejectsTagCh2SourceSequenceMappingMismatch)
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::goal_in_progress(*node_));
 }
 
-TEST_F(FrontierControlNodeTests, BaselineModeRequiresExplicitRawOnlyQualification)
+TEST_F(FrontierControlNodeTests, RecoveryDoesNotImplicitlySelectBaselineMode)
 {
   create_node(false, true, "tag_ch2_refinement", true);
   const auto batch = make_tag_ch2_batch();
@@ -753,12 +753,12 @@ TEST_F(FrontierControlNodeTests, BaselineModeRequiresExplicitRawOnlyQualificatio
     msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 31U);
   timeout.reason = "PREPARATION_TIMEOUT";
   FrontierExplorerNodeTestAccess::receive(*node_, timeout);
-  EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
 
 }
 
-TEST_F(FrontierControlNodeTests, RawOnlyQualificationSelectsBaselineRequestMode)
+TEST_F(FrontierControlNodeTests, InputRefreshDoesNotSelectBaselineRequestMode)
 {
   create_node(false, true, "tag_ch2_refinement", true);
   const auto batch = make_tag_ch2_batch();
@@ -766,11 +766,12 @@ TEST_F(FrontierControlNodeTests, RawOnlyQualificationSelectsBaselineRequestMode)
     *node_, batch, 32U, make_frontier(2.0, 3.0, 10));
   auto raw_only = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 32U);
-  raw_only.reason = "HARD_INVALIDATION:INITIAL_FREEZE_ACQUIRE:RECOVERABLE_RAW_COST_CHANGE";
+  raw_only.status = msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED;
+  raw_only.reason = "HARD_INVALIDATION:FINAL_OUTPUT_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:RAW_COST_OR_GEOMETRY_CHANGED";
   raw_only.recoverable_raw_cost_change = true;
   FrontierExplorerNodeTestAccess::receive(*node_, raw_only);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
-  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
 }
 
 TEST_F(FrontierControlNodeTests, RestartRequiredRefreshesInputInsteadOfUsingOldGoal)
@@ -787,6 +788,7 @@ TEST_F(FrontierControlNodeTests, RestartRequiredRefreshesInputInsteadOfUsingOldG
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::goal_in_progress(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
 }
 
 TEST_F(FrontierControlNodeTests, StaleUnconfirmedTagCh2ResultDoesNotBlockCurrentDecision)

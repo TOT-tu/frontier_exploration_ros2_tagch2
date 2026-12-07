@@ -1641,18 +1641,9 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       }
       return;
     }
-    if (params_.tag_ch2_baseline_fallback_enabled) {
-      if (core_->tag_ch2_baseline_fallback_available() &&
-        message->recoverable_raw_cost_change) {
-        core_->request_tag_ch2_baseline_fallback();
-      } else {
-        core_->record_tag_ch2_recovery_failure();
-        core_->cancel_tag_ch2_decision("NO_TRUSTED_BASELINE_FALLBACK_QUALIFICATION: " +
-          message->reason);
-        core_->stop_exploration_session("NO_TRUSTED_BASELINE_FALLBACK_QUALIFICATION");
-        return;
-      }
-    }
+    // Input refresh is a normal re-entry into the active TAG_CH2 strategy.
+    // Baseline fallback is requested only by an explicit baseline request/result;
+    // never infer it from the legacy recoverable_raw_cost_change flag.
     core_->set_tag_ch2_recovery_waiting(true);
     core_->record_tag_ch2_recovery_failure();
     core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
