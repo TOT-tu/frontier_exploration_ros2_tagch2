@@ -266,6 +266,8 @@ TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBo
   GoalDispatchRequest dispatched;
   FrontierExplorerCoreParams params;
   params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  params.tag_ch2_candidate_export_enabled = true;
+  params.tag_ch2_candidate_export_session_id = "session-refresh";
   FrontierExplorerCoreCallbacks callbacks;
   callbacks.now_ns = []() {return int64_t{1'000'000'000};};
   callbacks.get_current_pose = []() {return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));};
@@ -311,6 +313,78 @@ TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBo
   // The result Pose is only a frozen endpoint echo.  Explorer reconstructs
   // the final navigation pose from the selected frontier identity.
   EXPECT_DOUBLE_EQ(dispatched.goal_pose.pose.position.x, 2.0);
+}
+
+TEST(ControlCoreSessionTests, InputRefreshReentersCandidateBatchAndDispatchesNewDecision)
+{
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_decision_mode = "tag_ch2_refinement";
+  params.tag_ch2_candidate_export_enabled = true;
+  params.tag_ch2_candidate_export_session_id = "session-refresh";
+  params.post_goal_settle_enabled = false;
+  std::size_t search_calls = 0U;
+  std::size_t request_calls = 0U;
+  std::vector<FrontierDecisionBatchObservation> batches;
+  std::vector<GoalDispatchRequest> dispatches;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.now_ns = []() {return int64_t{1'000'000'000};};
+  callbacks.get_current_pose = []() {
+      return std::optional<geometry_msgs::msg::Pose>(make_pose(1.0, 1.0));
+    };
+  callbacks.wait_for_action_server = [](double) {return true;};
+  callbacks.frontier_search = [&search_calls](
+    const geometry_msgs::msg::Pose &, const OccupancyGrid2d &, const OccupancyGrid2d &,
+    const std::optional<OccupancyGrid2d> &, double, bool) {
+      ++search_calls;
+      FrontierSearchResult result;
+      result.robot_map_cell = {1, 1};
+      result.frontiers = {make_frontier(
+          search_calls == 1U ? 2.0 : 3.0, search_calls == 1U ? 2.0 : 3.0, 10)};
+      return result;
+    };
+  callbacks.publish_candidate_batch = [&batches](const FrontierDecisionBatchObservation & observation) {
+      batches.push_back(observation);
+    };
+  callbacks.request_tag_ch2_decision = [&request_calls](
+    std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+      ++request_calls;
+      return true;
+    };
+  callbacks.dispatch_goal_request = [&dispatches](const GoalDispatchRequest & request) {
+      dispatches.push_back(request);
+    };
+  FrontierExplorerCore core(params, callbacks);
+  core.map = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.costmap = OccupancyGrid2d(build_grid(10, 10, 0));
+  core.try_send_next_goal();
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  const auto first_batch_count = batches.size();
+  ASSERT_EQ(request_calls, 1U);
+  geometry_msgs::msg::PoseStamped selected;
+  selected.header.frame_id = "map";
+  selected.pose = make_pose(2.0, 2.0);
+  ASSERT_TRUE(core.accept_tag_ch2_decision(
+    1U, 0U, selected, "ONLINE_SELECTED", "decision-1", "session-refresh", 1U, 0U));
+  ASSERT_EQ(dispatches.size(), 1U);
+  auto fake_handle = std::make_shared<FakeGoalHandle>();
+  core.goal_response_callback(core.current_dispatch_id, fake_handle, true, "");
+  core.get_result_callback(
+    core.current_dispatch_id, action_msgs::msg::GoalStatus::STATUS_CANCELED, 0, "preemption");
+  ASSERT_TRUE(core.tag_ch2_waiting_decision());
+  ASSERT_EQ(request_calls, 2U);
+  ASSERT_GT(batches.size(), first_batch_count);
+  ASSERT_NE(batches.front().batch_id, batches.back().batch_id);
+  ASSERT_EQ(batches.front().session_id, batches.back().session_id);
+  selected.pose = make_pose(3.0, 3.0);
+  ASSERT_TRUE(core.accept_tag_ch2_decision(
+    2U, 0U, selected, "ONLINE_SELECTED", "decision-2", "session-refresh", 2U, 0U));
+  ASSERT_EQ(dispatches.size(), 2U);
+  EXPECT_EQ(dispatches.back().goal_kind, "tag_ch2_refinement");
+  EXPECT_EQ(dispatches.back().tag_ch2_decision_id, 2U);
+  EXPECT_NE(dispatches.front().tag_ch2_batch_id, dispatches.back().tag_ch2_batch_id);
+  ASSERT_TRUE(dispatches.front().frontier.has_value() && dispatches.back().frontier.has_value());
+  // Candidate geometry may legitimately be unchanged; the qualification is
+  // the new Batch/Decision identity and a second pass through dispatch.
 }
 
 TEST(ControlCoreSessionTests, TagCh2CancelInvalidatesPendingDecision)
