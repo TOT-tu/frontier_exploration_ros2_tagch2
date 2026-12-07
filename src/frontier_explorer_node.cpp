@@ -1600,6 +1600,8 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
     return;
   }
+  const bool restart_required =
+    message->status == msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED;
   const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
     "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
@@ -1626,10 +1628,11 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
       [message](std::string_view prefix) {
         return message->reason.rfind(prefix, 0) == 0;
       });
-    const bool recoverable = message->query_cleanup_confirmed && recoverable_reason &&
+    const bool recoverable = message->query_cleanup_confirmed &&
       (message->recoverable_raw_cost_change ||
-      message->reason.rfind("PREPARATION_TIMEOUT", 0) == 0 ||
-      message->reason.rfind("INITIAL_FREEZE_PREPARATION_TIMEOUT", 0) == 0);
+      (!restart_required && recoverable_reason &&
+      (message->reason.rfind("PREPARATION_TIMEOUT", 0) == 0 ||
+       message->reason.rfind("INITIAL_FREEZE_PREPARATION_TIMEOUT", 0) == 0)));
     if (!recoverable) {
       core_->record_tag_ch2_recovery_failure();
       core_->cancel_tag_ch2_decision(message->reason);

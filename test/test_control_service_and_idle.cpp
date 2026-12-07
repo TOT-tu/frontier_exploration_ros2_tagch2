@@ -408,8 +408,8 @@ TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChan
   core.try_send_next_goal();
   ASSERT_TRUE(core.tag_ch2_waiting_decision());
   core.cancel_tag_ch2_decision("second invalid decision");
-  // Recovery keeps the same navigation opportunity and permits bounded
-  // replacement decisions; changing batch identity must not reset the count.
+  // Decision attempts are audit identities; normal replacement decisions are
+  // not blocked merely because the opportunity has accumulated attempts.
   core.try_send_next_goal();
   EXPECT_EQ(request_calls, 3);
   EXPECT_TRUE(core.tag_ch2_waiting_decision());
@@ -419,8 +419,9 @@ TEST(ControlCoreSessionTests, TagCh2BoundedRedecisionDoesNotResetAcrossBatchChan
   EXPECT_TRUE(core.tag_ch2_waiting_decision());
   core.cancel_tag_ch2_decision("fourth invalid decision");
   core.try_send_next_goal();
-  EXPECT_EQ(request_calls, 4);
-  EXPECT_FALSE(core.exploration_enabled);
+  EXPECT_EQ(request_calls, 5);
+  EXPECT_TRUE(core.exploration_enabled);
+  EXPECT_TRUE(core.tag_ch2_waiting_decision());
 }
 
 TEST(ControlCoreSessionTests, InputRefreshFailureCounterIsSeparateFromDecisionAttempts)
@@ -770,6 +771,22 @@ TEST_F(FrontierControlNodeTests, RawOnlyQualificationSelectsBaselineRequestMode)
   FrontierExplorerNodeTestAccess::receive(*node_, raw_only);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+}
+
+TEST_F(FrontierControlNodeTests, RestartRequiredRefreshesInputInsteadOfUsingOldGoal)
+{
+  create_node(false, true, "tag_ch2_refinement");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 11U, make_frontier(2.0, 3.0, 10));
+  auto refresh = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED, true, 11U);
+  refresh.reason = "HARD_INVALIDATION:DECISION_CURRENCY_CHECK:INPUT_REFRESH_REQUIRED:RAW_COST_OR_GEOMETRY_CHANGED";
+  refresh.recoverable_raw_cost_change = true;
+  FrontierExplorerNodeTestAccess::receive(*node_, refresh);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::goal_in_progress(*node_));
 }
 
 TEST_F(FrontierControlNodeTests, StaleUnconfirmedTagCh2ResultDoesNotBlockCurrentDecision)

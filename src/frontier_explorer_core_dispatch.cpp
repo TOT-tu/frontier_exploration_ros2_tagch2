@@ -257,9 +257,10 @@ void FrontierExplorerCore::try_send_next_goal()
     const std::size_t max_attempts = params.tag_ch2_baseline_fallback_enabled ? 2U : 4U;
     const bool recovery_bound_exhausted = tag_ch2_recovery_failure_count_ > 0U &&
       tag_ch2_recovery_failure_count_ >= max_attempts;
-    const bool legacy_attempt_bound_exhausted = tag_ch2_recovery_failure_count_ == 0U &&
-      tag_ch2_decision_attempt_count_ >= max_attempts;
-    if (recovery_bound_exhausted || legacy_attempt_bound_exhausted) {
+    // Decision attempts are an audit identity, not a recovery-failure budget.
+    // Normal preemption may create many valid decisions in one opportunity;
+    // only consecutive inability to recover a valid result is bounded here.
+    if (recovery_bound_exhausted) {
       callbacks.log_warn(
         "TAG_CH2 navigation opportunity " + std::to_string(tag_ch2_navigation_opportunity_id_) +
         " exhausted bounded recovery decision attempts (EXPLORATION_RECOVERY_EXHAUSTED)");
