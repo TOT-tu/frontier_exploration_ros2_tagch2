@@ -55,7 +55,10 @@ std::string stop_reason_category(const std::string & reason)
     return "GLOBAL_BUDGET_EXHAUSTED";
   }
   if (reason == "USER_STOP" || reason == "CONTROL_STOP" ||
-    reason == "USER_OR_CONTROL_STOP") {
+    reason == "USER_OR_CONTROL_STOP" ||
+    reason == "Stopping exploration" ||
+    reason == "Stopping exploration and preparing node shutdown" ||
+    reason == "Stopping exploration and shutting down the node") {
     return "USER_OR_CONTROL_STOP";
   }
   return "OTHER_STOP";

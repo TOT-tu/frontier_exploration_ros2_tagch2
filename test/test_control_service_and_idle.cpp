@@ -315,6 +315,38 @@ TEST(ControlCoreSessionTests, StopExplorationSessionEmitsStructuredRecoveryEvent
   EXPECT_FALSE(core.exploration_enabled);
 }
 
+TEST(ControlCoreSessionTests, StopReasonClassificationUsesProductionReasons)
+{
+  const std::vector<std::pair<std::string, std::string>> cases{
+    {"Stopping exploration", "USER_OR_CONTROL_STOP"},
+    {"Stopping exploration and shutting down the node", "USER_OR_CONTROL_STOP"},
+    {"Stopping exploration and preparing node shutdown", "USER_OR_CONTROL_STOP"},
+    {"USER_STOP", "USER_OR_CONTROL_STOP"},
+    {"CONTROL_STOP", "USER_OR_CONTROL_STOP"},
+    {"Frontier exploration initialized in cold idle mode", "INITIALIZATION"},
+    {"EXPLORATION_RECOVERY_EXHAUSTED:INPUT_REFRESH_COUNT_LIMIT", "RECOVERY_BUDGET_EXHAUSTED"},
+    {"EXPLORATION_RECOVERY_EXHAUSTED:INPUT_REFRESH_WALL_TIME_LIMIT", "RECOVERY_BUDGET_EXHAUSTED"},
+    {"EXPLORATION_RECOVERY_EXHAUSTED:NONREFRESH_FAILURE_LIMIT", "RECOVERY_BUDGET_EXHAUSTED"},
+    {"SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED", "SAFETY_BLOCKED"},
+    {"ACTION_SUBMISSION_UNCERTAIN", "ACTION_SUBMISSION_UNCERTAIN"},
+    {"BASELINE_FALLBACK_FAILED", "BASELINE_FALLBACK_FAILURE"},
+    {"unknown stop reason", "OTHER_STOP"},
+  };
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_run_id = "classification-run";
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.steady_now_ns = []() {return int64_t{123456789};};
+  std::vector<std::string> warnings;
+  callbacks.log_warn = [&warnings](const std::string & message) {warnings.push_back(message);};
+  FrontierExplorerCore core(params, callbacks);
+  for (const auto & item : cases) {
+    core.stop_exploration_session(item.first);
+    ASSERT_FALSE(warnings.empty());
+    EXPECT_NE(warnings.back().find("reason_category=" + item.second), std::string::npos)
+      << item.first;
+  }
+}
+
 TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBoundResult)
 {
   int request_calls = 0;
