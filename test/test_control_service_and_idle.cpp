@@ -25,6 +25,7 @@ limitations under the License.
 #include <std_msgs/msg/string.hpp>
 
 #include <chrono>
+#include <algorithm>
 #include <iomanip>
 #include <functional>
 #include <memory>
@@ -280,6 +281,31 @@ TEST(ControlCoreSessionTests, StopExplorationSessionDisablesScheduling)
   core.try_send_next_goal();
 
   EXPECT_EQ(frontier_search_calls, 0);
+}
+
+TEST(ControlCoreSessionTests, StopExplorationSessionEmitsStructuredRecoveryEventBeforeReset)
+{
+  FrontierExplorerCoreParams params;
+  params.tag_ch2_candidate_export_session_id = "stop-event-session";
+  std::vector<std::string> warnings;
+  FrontierExplorerCoreCallbacks callbacks;
+  callbacks.steady_now_ns = []() {return int64_t{123456789};};
+  callbacks.log_warn = [&warnings](const std::string & message) {warnings.push_back(message);};
+
+  FrontierExplorerCore core(params, callbacks);
+  core.stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:INPUT_REFRESH_COUNT_LIMIT");
+
+  const auto found = std::find_if(
+    warnings.begin(), warnings.end(), [](const std::string & message) {
+      return message.find("EXPLORATION_SESSION_STOP_REQUESTED") != std::string::npos;
+    });
+  ASSERT_NE(found, warnings.end());
+  EXPECT_NE(found->find("event_name=EXPLORATION_SESSION_STOP_REQUESTED"), std::string::npos);
+  EXPECT_NE(found->find("reason_category=RECOVERY_BUDGET_EXHAUSTED"), std::string::npos);
+  EXPECT_NE(found->find("session_id=\"stop-event-session\""), std::string::npos);
+  EXPECT_NE(found->find("monotonic_timestamp_ns=123456789"), std::string::npos);
+  EXPECT_NE(found->find("input_refresh_failure_count=0"), std::string::npos);
+  EXPECT_FALSE(core.exploration_enabled);
 }
 
 TEST(ControlCoreSessionTests, TagCh2DecisionSuspendsOriginalDispatchAndAcceptsBoundResult)

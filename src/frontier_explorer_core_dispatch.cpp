@@ -29,6 +29,57 @@ limitations under the License.
 namespace frontier_exploration_ros2
 {
 
+namespace
+{
+
+std::string stop_reason_category(const std::string & reason)
+{
+  if (reason.find("EXPLORATION_RECOVERY_EXHAUSTED:") == 0U) {
+    return "RECOVERY_BUDGET_EXHAUSTED";
+  }
+  if (reason == "BASELINE_FALLBACK_FAILED") {
+    return "BASELINE_FALLBACK_FAILURE";
+  }
+  if (reason.find("SAFETY_BLOCKED") != std::string::npos) {
+    return "SAFETY_BLOCKED";
+  }
+  if (reason.find("ACTION_SUBMISSION_UNCERTAIN") != std::string::npos) {
+    return "ACTION_SUBMISSION_UNCERTAIN";
+  }
+  if (reason.find("Frontier exploration initialized") == 0U) {
+    return "INITIALIZATION";
+  }
+  if (reason.find("NavigateToPose budget exhausted") == 0U ||
+    reason.find("TAG_CH2 decision budget exhausted") == 0U)
+  {
+    return "GLOBAL_BUDGET_EXHAUSTED";
+  }
+  if (reason.find("frontier") != std::string::npos ||
+    reason.find("Frontier") != std::string::npos)
+  {
+    return "NATURAL_EXPLORATION_COMPLETION";
+  }
+  if (reason.find("stop") != std::string::npos || reason.find("Stop") != std::string::npos) {
+    return "USER_OR_CONTROL_STOP";
+  }
+  return "OTHER_STOP";
+}
+
+std::string quoted_event_value(const std::string & value)
+{
+  std::string result;
+  result.reserve(value.size());
+  for (const char character : value) {
+    if (character == '\\' || character == '"') {
+      result.push_back('\\');
+    }
+    result.push_back(character);
+  }
+  return result;
+}
+
+}  // namespace
+
 std::shared_ptr<IFrontierSelectionPolicy> FrontierExplorerCore::active_selection_policy() const
 {
   if (params.tag_ch2_decision_mode == "tag_ch2_refinement") {
@@ -548,6 +599,28 @@ void FrontierExplorerCore::start_exploration_session()
 
 void FrontierExplorerCore::stop_exploration_session(const std::string & reason)
 {
+  // Emit the diagnostic event before reset_exploration_runtime_state() clears
+  // the identity and bounded-recovery counters.  This is observation only:
+  // failure to parse or persist a log line must never change stop semantics.
+  const auto session_id = params.tag_ch2_candidate_export_session_id.empty() ?
+    std::string("NOT_AVAILABLE") : params.tag_ch2_candidate_export_session_id;
+  callbacks.log_warn(
+    "EXPLORATION_SESSION_STOP_REQUESTED event_name=EXPLORATION_SESSION_STOP_REQUESTED "
+    "reason=\"" + quoted_event_value(reason) + "\" "
+    "reason_category=" + stop_reason_category(reason) +
+    " session_id=\"" + quoted_event_value(session_id) + "\" "
+    "monotonic_timestamp_ns=" + std::to_string(callbacks.steady_now_ns()) +
+    " source_component=frontier_explorer_core "
+    "source_function=FrontierExplorerCore::stop_exploration_session "
+    "navigation_opportunity_id=" + std::to_string(tag_ch2_navigation_opportunity_id_) +
+    " decision_id=" + std::to_string(tag_ch2_active_decision_id_) +
+    " candidate_batch_id=" + std::to_string(
+      pending_tag_ch2_dispatch_context_ ? pending_tag_ch2_dispatch_context_->batch_id : 0U) +
+    " input_refresh_failure_count=" + std::to_string(tag_ch2_input_refresh_failure_count_) +
+    " nonrefresh_failure_count=" + std::to_string(tag_ch2_nonrefresh_failure_count_) +
+    " goal_in_progress=" + std::string(goal_in_progress ? "true" : "false") +
+    " cancel_request_in_progress=" +
+    std::string(cancel_request_in_progress ? "true" : "false"));
   exploration_enabled = false;
   reset_exploration_runtime_state(true);
   if (goal_in_progress) {
