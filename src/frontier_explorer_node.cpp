@@ -375,6 +375,8 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     throw std::runtime_error(
             "episode_boundary_episode_id must be set when observation is enabled");
   }
+  params_.tag_ch2_run_id = episode_observation_id_.empty() ?
+    "NOT_AVAILABLE" : episode_observation_id_;
   // At this point, params_ contains only behavior parameters; QoS is parsed separately below.
 
   try {

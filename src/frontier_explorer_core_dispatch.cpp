@@ -34,32 +34,28 @@ namespace
 
 std::string stop_reason_category(const std::string & reason)
 {
-  if (reason.find("EXPLORATION_RECOVERY_EXHAUSTED:") == 0U) {
+  if (reason.rfind("EXPLORATION_RECOVERY_EXHAUSTED:", 0U) == 0U) {
     return "RECOVERY_BUDGET_EXHAUSTED";
   }
   if (reason == "BASELINE_FALLBACK_FAILED") {
     return "BASELINE_FALLBACK_FAILURE";
   }
-  if (reason.find("SAFETY_BLOCKED") != std::string::npos) {
+  if (reason.rfind("SAFETY_BLOCKED", 0U) == 0U) {
     return "SAFETY_BLOCKED";
   }
-  if (reason.find("ACTION_SUBMISSION_UNCERTAIN") != std::string::npos) {
+  if (reason.rfind("ACTION_SUBMISSION_UNCERTAIN", 0U) == 0U) {
     return "ACTION_SUBMISSION_UNCERTAIN";
   }
-  if (reason.find("Frontier exploration initialized") == 0U) {
+  if (reason.rfind("Frontier exploration initialized", 0U) == 0U) {
     return "INITIALIZATION";
   }
-  if (reason.find("NavigateToPose budget exhausted") == 0U ||
-    reason.find("TAG_CH2 decision budget exhausted") == 0U)
+  if (reason.rfind("NavigateToPose budget exhausted", 0U) == 0U ||
+    reason.rfind("TAG_CH2 decision budget exhausted", 0U) == 0U)
   {
     return "GLOBAL_BUDGET_EXHAUSTED";
   }
-  if (reason.find("frontier") != std::string::npos ||
-    reason.find("Frontier") != std::string::npos)
-  {
-    return "NATURAL_EXPLORATION_COMPLETION";
-  }
-  if (reason.find("stop") != std::string::npos || reason.find("Stop") != std::string::npos) {
+  if (reason == "USER_STOP" || reason == "CONTROL_STOP" ||
+    reason == "USER_OR_CONTROL_STOP") {
     return "USER_OR_CONTROL_STOP";
   }
   return "OTHER_STOP";
@@ -602,12 +598,17 @@ void FrontierExplorerCore::stop_exploration_session(const std::string & reason)
   // Emit the diagnostic event before reset_exploration_runtime_state() clears
   // the identity and bounded-recovery counters.  This is observation only:
   // failure to parse or persist a log line must never change stop semantics.
-  const auto session_id = params.tag_ch2_candidate_export_session_id.empty() ?
-    std::string("NOT_AVAILABLE") : params.tag_ch2_candidate_export_session_id;
+  const auto run_id = params.tag_ch2_run_id.empty() ?
+    std::string("NOT_AVAILABLE") : params.tag_ch2_run_id;
+  const auto session_id = params.tag_ch2_candidate_export_enabled ?
+    (params.tag_ch2_candidate_export_session_id.empty() ?
+    std::string("NOT_AVAILABLE") : params.tag_ch2_candidate_export_session_id) :
+    std::string("NOT_APPLICABLE");
   callbacks.log_warn(
     "EXPLORATION_SESSION_STOP_REQUESTED event_name=EXPLORATION_SESSION_STOP_REQUESTED "
     "reason=\"" + quoted_event_value(reason) + "\" "
     "reason_category=" + stop_reason_category(reason) +
+    " run_id=\"" + quoted_event_value(run_id) + "\" " +
     " session_id=\"" + quoted_event_value(session_id) + "\" "
     "monotonic_timestamp_ns=" + std::to_string(callbacks.steady_now_ns()) +
     " source_component=frontier_explorer_core "

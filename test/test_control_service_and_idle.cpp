@@ -28,6 +28,7 @@ limitations under the License.
 #include <algorithm>
 #include <iomanip>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -287,6 +288,8 @@ TEST(ControlCoreSessionTests, StopExplorationSessionEmitsStructuredRecoveryEvent
 {
   FrontierExplorerCoreParams params;
   params.tag_ch2_candidate_export_session_id = "stop-event-session";
+  params.tag_ch2_candidate_export_enabled = true;
+  params.tag_ch2_run_id = "stop-event-run";
   std::vector<std::string> warnings;
   FrontierExplorerCoreCallbacks callbacks;
   callbacks.steady_now_ns = []() {return int64_t{123456789};};
@@ -302,9 +305,13 @@ TEST(ControlCoreSessionTests, StopExplorationSessionEmitsStructuredRecoveryEvent
   ASSERT_NE(found, warnings.end());
   EXPECT_NE(found->find("event_name=EXPLORATION_SESSION_STOP_REQUESTED"), std::string::npos);
   EXPECT_NE(found->find("reason_category=RECOVERY_BUDGET_EXHAUSTED"), std::string::npos);
+  EXPECT_NE(found->find("run_id=\"stop-event-run\""), std::string::npos);
   EXPECT_NE(found->find("session_id=\"stop-event-session\""), std::string::npos);
   EXPECT_NE(found->find("monotonic_timestamp_ns=123456789"), std::string::npos);
   EXPECT_NE(found->find("input_refresh_failure_count=0"), std::string::npos);
+  // Export the producer's exact structured event for the deterministic
+  // cross-module Analyzer/Monitor chain test; this is not runtime behavior.
+  std::cout << *found << '\n';
   EXPECT_FALSE(core.exploration_enabled);
 }
 

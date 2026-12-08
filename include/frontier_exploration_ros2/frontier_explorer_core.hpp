@@ -161,6 +161,9 @@ struct FrontierExplorerCoreParams
   // TAG_CH2 read-only observation is opt-in and never feeds data back to selection.
   bool tag_ch2_candidate_export_enabled{false};
   std::string tag_ch2_candidate_export_session_id{"UNSPECIFIED"};
+  // Runner-owned episode identity.  This is independent of the candidate
+  // export session and remains available when no decision was accepted.
+  std::string tag_ch2_run_id{"NOT_AVAILABLE"};
   std::string tag_ch2_decision_mode{"original_mrtsp"};
   std::string tag_ch2_selection_strategy{"two_stage_ours"};
   bool tag_ch2_baseline_fallback_enabled{false};
