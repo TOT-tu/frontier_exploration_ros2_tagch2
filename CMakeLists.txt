@@ -40,6 +40,7 @@ add_library(${PROJECT_NAME}_core
   src/frontier_suppression.cpp
   src/frontier_policy.cpp
   src/frontier_search.cpp
+  src/frontier_explorer_core_endgame.cpp
   src/frontier_explorer_core_init.cpp
   src/frontier_explorer_core_candidate_export.cpp
   src/frontier_explorer_core_maps.cpp
@@ -230,6 +231,10 @@ if(BUILD_TESTING)
     geometry_msgs
     nav_msgs
   )
+
+  ament_add_gtest(test_ours_endgame test/test_ours_endgame.cpp)
+  target_link_libraries(test_ours_endgame ${PROJECT_NAME}_core)
+  ament_target_dependencies(test_ours_endgame action_msgs geometry_msgs nav_msgs)
 
   ament_add_gtest(test_unified_navigation_dispatch
     test/test_unified_navigation_dispatch.cpp

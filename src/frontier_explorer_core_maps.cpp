@@ -100,6 +100,7 @@ void FrontierExplorerCore::refresh_decision_map()
 
 void FrontierExplorerCore::ingestRawMapUpdate(const OccupancyGrid2d & map_msg)
 {
+  observe_endgame_progress(map_msg);
   map = map_msg;
   map_generation += 1;
   decision_map_dirty = true;

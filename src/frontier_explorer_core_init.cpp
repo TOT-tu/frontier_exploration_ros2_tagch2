@@ -32,6 +32,25 @@ FrontierExplorerCore::FrontierExplorerCore(
   FrontierExplorerCoreCallbacks callbacks_in)
 : params(std::move(params_in)), callbacks(std::move(callbacks_in))
 {
+  if (params.ours_endgame_policy_mode != "off" &&
+    params.ours_endgame_policy_mode != "shadow" && params.ours_endgame_policy_mode != "active") {
+    throw std::invalid_argument("invalid ours_endgame_policy_mode");
+  }
+  if (params.ours_endgame_policy_mode != "off" &&
+    (params.tag_ch2_decision_mode != "tag_ch2_refinement" ||
+    params.tag_ch2_selection_strategy != "two_stage_ours")) {
+    throw std::invalid_argument("OURS_ENDGAME_OURS_ONLY");
+  }
+  if (params.ours_endgame_max_candidates < 1 || params.ours_endgame_max_flood_cells < 1 ||
+    params.ours_endgame_min_progress_samples < 2) {
+    throw std::invalid_argument("invalid endgame integer threshold");
+  }
+  for (double v : {params.ours_endgame_max_reveal_m, params.ours_endgame_min_distance_m,
+    params.ours_endgame_min_distance_gain_ratio, params.ours_endgame_progress_window_s,
+    params.ours_endgame_min_motion_m, params.ours_endgame_max_new_known_m2,
+    params.ours_endgame_max_unknown_m2, params.ours_endgame_max_map_gap_s}) {
+    if (!std::isfinite(v) || v <= 0.0) {throw std::invalid_argument("invalid endgame threshold");}
+  }
   if (!params.selection_policy) {
     params.selection_policy = std::make_shared<NativeMrtspPolicy>(
       [this](const FrontierSequence & candidates, const geometry_msgs::msg::Pose & pose) {

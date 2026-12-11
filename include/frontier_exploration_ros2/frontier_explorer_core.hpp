@@ -16,6 +16,7 @@ limitations under the License.
 
 #pragma once
 
+#include <deque>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -93,6 +94,19 @@ struct TagCh2DispatchContext
 // Runtime behavior knobs for frontier selection, goal updates, and settle policy.
 struct FrontierExplorerCoreParams
 {
+  // Ours-only stopping policy. Units and frozen rationale are in the task report.
+  std::string ours_endgame_policy_mode{"off"};
+  int ours_endgame_max_candidates{2};
+  double ours_endgame_max_reveal_m{0.5};
+  double ours_endgame_min_distance_m{8.0};
+  double ours_endgame_min_distance_gain_ratio{16.0};
+  double ours_endgame_progress_window_s{30.0};
+  double ours_endgame_min_motion_m{5.0};
+  double ours_endgame_max_new_known_m2{0.25};
+  double ours_endgame_max_unknown_m2{2.0};
+  int ours_endgame_max_flood_cells{20000};
+  double ours_endgame_max_map_gap_s{5.0};
+  int ours_endgame_min_progress_samples{10};
   // Optional strategy implementation. When unset, the core installs the native
   // MRTSP adapter; TAG policies are migrated through the same contract later.
   std::shared_ptr<IFrontierSelectionPolicy> selection_policy;
@@ -185,6 +199,8 @@ struct FrontierExplorerCoreCallbacks
   std::function<void(const nav_msgs::msg::OccupancyGrid &)> publish_optimized_map;
   std::function<void(const FrontierDecisionBatchObservation &)> publish_candidate_batch;
   std::function<bool(std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &)> request_tag_ch2_decision;
+  std::function<void(const std::string &)> on_endgame_evaluation;
+  std::function<void()> on_ours_satisficing_stop;
   // Completion hook lets the ROS-facing node trigger optional post-completion side effects.
   std::function<void()> on_exploration_complete;
   // Read-only observation hook; it must not influence navigation decisions.
@@ -353,6 +369,16 @@ public:
   void stop_exploration_session(const std::string & reason = "Stopping exploration session");
   [[nodiscard]] bool ready_for_shutdown() const;
 
+  bool evaluate_ours_endgame(const geometry_msgs::msg::Pose &, const FrontierSequence &);
+  void observe_endgame_progress(const OccupancyGrid2d &);
+  void request_completion_return(const geometry_msgs::msg::Pose &);
+  struct EndgameProgressSample {int64_t stamp; double motion; double new_known;};
+  std::deque<EndgameProgressSample> endgame_progress_;
+  std::optional<OccupancyGrid2d> endgame_previous_map_;
+  std::optional<geometry_msgs::msg::Pose> endgame_previous_pose_;
+  double endgame_motion_{0.0}, endgame_new_known_{0.0};
+  bool ours_satisficing_stop_latched_{false};
+  bool ours_endgame_action_uncertain_{false};
   void handle_exploration_complete(const geometry_msgs::msg::Pose & current_pose);
   void handle_all_frontiers_suppressed(const geometry_msgs::msg::Pose & current_pose);
   void consider_cancel_suppressed_return_to_start();

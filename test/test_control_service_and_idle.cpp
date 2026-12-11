@@ -158,6 +158,10 @@ public:
       "late result");
   }
 
+  static void emit_ours_boundary(FrontierExplorerNode & node) {
+    node.core_->callbacks.on_ours_satisficing_stop();
+  }
+
   static void trigger_exploration_complete(FrontierExplorerNode & node)
   {
     node.core_->handle_exploration_complete(geometry_msgs::msg::Pose{});
@@ -1198,6 +1202,27 @@ TEST_F(FrontierControlNodeTests, RosDecisionBridgePublishesRequestReceivesResult
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
   executor_->spin_some();
   EXPECT_EQ(dispatch_count, 1U);
+}
+
+// This checks ROS callback routing only. Eligibility is computed from maps and
+// candidates by test_ours_endgame, not supplied by this transport test.
+TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
+{
+  std::vector<std::string> records;
+  auto sub = helper_node_->create_subscription<std_msgs::msg::String>(
+    "/explore/episode_boundary_event", rclcpp::QoS(10).reliable().transient_local(),
+    [&records](const std_msgs::msg::String & msg) {records.push_back(msg.data);});
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({rclcpp::Parameter("autostart", false),
+    rclcpp::Parameter("episode_boundary_observation_enabled", true),
+    rclcpp::Parameter("episode_boundary_episode_id", "endgame-routing")});
+  node_ = std::make_shared<FrontierExplorerNode>(options); executor_->add_node(node_);
+  ASSERT_TRUE(wait_for_condition([&sub]() {return sub->get_publisher_count() == 1U;}));
+  FrontierExplorerNodeTestAccess::emit_ours_boundary(*node_);
+  ASSERT_TRUE(wait_for_condition([&records]() {return !records.empty();}));
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_NE(records[0].find("OURS_SATISFICING_STOP"), std::string::npos);
+  EXPECT_EQ(records[0].find("FRONTIER_EXHAUSTED"), std::string::npos);
 }
 
 TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNavigationTerminal)

@@ -17,6 +17,8 @@ limitations under the License.
 #include "frontier_exploration_ros2/frontier_explorer_node.hpp"
 #include "frontier_exploration_ros2/frontier_candidate_export_ros.hpp"
 
+#include <fstream>
+#include <cstdio>
 #include <action_msgs/msg/goal_status.hpp>
 #include <action_msgs/srv/cancel_goal.hpp>
 #include <geometry_msgs/msg/point.hpp>
@@ -228,6 +230,19 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
   this->declare_parameter<std::string>("tag_ch2_selection_strategy", "two_stage_ours");
+  this->declare_parameter<std::string>("ours_endgame_policy_mode", "off");
+  this->declare_parameter<std::string>("ours_endgame_evidence_directory", "");
+  this->declare_parameter<int>("ours_endgame_max_candidates", 2);
+  this->declare_parameter<double>("ours_endgame_max_reveal_m", 0.5);
+  this->declare_parameter<double>("ours_endgame_min_distance_m", 8.0);
+  this->declare_parameter<double>("ours_endgame_min_distance_gain_ratio", 16.0);
+  this->declare_parameter<double>("ours_endgame_progress_window_s", 30.0);
+  this->declare_parameter<double>("ours_endgame_min_motion_m", 5.0);
+  this->declare_parameter<double>("ours_endgame_max_new_known_m2", 0.25);
+  this->declare_parameter<double>("ours_endgame_max_unknown_m2", 2.0);
+  this->declare_parameter<int>("ours_endgame_max_flood_cells", 20000);
+  this->declare_parameter<double>("ours_endgame_max_map_gap_s", 5.0);
+  this->declare_parameter<int>("ours_endgame_min_progress_samples", 10);
   this->declare_parameter<bool>("tag_ch2_baseline_fallback_enabled", false);
   this->declare_parameter<int>("tag_ch2_input_refresh_max_consecutive_failures", 6);
   this->declare_parameter<double>("tag_ch2_input_refresh_max_wall_time_s", 8.0);
@@ -343,6 +358,18 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   params_.tag_ch2_candidate_export_enabled = candidate_export_enabled_;
   params_.tag_ch2_decision_mode = this->get_parameter("tag_ch2_decision_mode").as_string();
   params_.tag_ch2_selection_strategy = this->get_parameter("tag_ch2_selection_strategy").as_string();
+  params_.ours_endgame_policy_mode = this->get_parameter("ours_endgame_policy_mode").as_string();
+  params_.ours_endgame_max_candidates = this->get_parameter("ours_endgame_max_candidates").as_int();
+  params_.ours_endgame_max_reveal_m = this->get_parameter("ours_endgame_max_reveal_m").as_double();
+  params_.ours_endgame_min_distance_m = this->get_parameter("ours_endgame_min_distance_m").as_double();
+  params_.ours_endgame_min_distance_gain_ratio = this->get_parameter("ours_endgame_min_distance_gain_ratio").as_double();
+  params_.ours_endgame_progress_window_s = this->get_parameter("ours_endgame_progress_window_s").as_double();
+  params_.ours_endgame_min_motion_m = this->get_parameter("ours_endgame_min_motion_m").as_double();
+  params_.ours_endgame_max_new_known_m2 = this->get_parameter("ours_endgame_max_new_known_m2").as_double();
+  params_.ours_endgame_max_unknown_m2 = this->get_parameter("ours_endgame_max_unknown_m2").as_double();
+  params_.ours_endgame_max_flood_cells = this->get_parameter("ours_endgame_max_flood_cells").as_int();
+  params_.ours_endgame_max_map_gap_s = this->get_parameter("ours_endgame_max_map_gap_s").as_double();
+  params_.ours_endgame_min_progress_samples = this->get_parameter("ours_endgame_min_progress_samples").as_int();
   tag_ch2_legacy_decision_path_enabled_ =
     this->get_parameter("tag_ch2_legacy_decision_path_enabled").as_bool();
   params_.tag_ch2_baseline_fallback_enabled = this->get_parameter(
@@ -514,6 +541,17 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
         callbacks.request_tag_ch2_decision);
     }
   }
+  callbacks.on_ours_satisficing_stop = [this]() {
+      this->publishEpisodeBoundaryEvent("OURS_SATISFICING_STOP");
+    };
+  callbacks.on_endgame_evaluation = [this](const std::string & record) {
+      const auto directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
+      if (!directory.empty()) {
+        std::ofstream out(directory + "/ours_endgame_evaluations.jsonl", std::ios::app);
+        out << record << '\n'; out.flush();
+        if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_EVIDENCE_WRITE_FAILED");}
+      }
+    };
   callbacks.on_exploration_complete = [this]() {
       if (!episode_frontier_exhausted_published_) {
         if (this->publishEpisodeBoundaryEvent("FRONTIER_EXHAUSTED")) {
@@ -1345,6 +1383,27 @@ void FrontierExplorerNode::occupancyGridCallback(const nav_msgs::msg::OccupancyG
     logMapAutodetectComplete(complete_result, selected_durability);
   }
 
+  // Offline evidence only; reference/ground-truth maps never enter the policy.
+  const auto endgame_directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
+  if (params_.ours_endgame_policy_mode != "off" && !endgame_directory.empty()) {
+    const auto destination = endgame_directory + "/ours_endgame_last_occupancy.json";
+    std::ofstream out(destination + ".tmp");
+    out << std::setprecision(12) << "{\"frame_id\":\"" << json_escape(msg->header.frame_id)
+      << "\",\"stamp_ns\":" << rclcpp::Time(msg->header.stamp).nanoseconds()
+      << ",\"width\":" << msg->info.width << ",\"height\":" << msg->info.height
+      << ",\"resolution\":" << msg->info.resolution
+      << ",\"origin_x\":" << msg->info.origin.position.x
+      << ",\"origin_y\":" << msg->info.origin.position.y
+      << ",\"origin_qx\":" << msg->info.origin.orientation.x
+      << ",\"origin_qy\":" << msg->info.origin.orientation.y
+      << ",\"origin_qz\":" << msg->info.origin.orientation.z
+      << ",\"origin_qw\":" << msg->info.origin.orientation.w << ",\"data\":[";
+    for (size_t i=0; i<msg->data.size(); ++i) {if(i) {out << ',';} out << int(msg->data[i]);}
+    out << "]}\n"; out.close();
+    if (!out || std::rename((destination + ".tmp").c_str(), destination.c_str()) != 0) {
+      RCLCPP_ERROR(this->get_logger(), "ENDGAME_MAP_EVIDENCE_WRITE_FAILED");
+    }
+  }
   const OccupancyGrid2d map_msg(msg);
   if (params_.map_processing_rate_hz <= 0.0) {
     core_->occupancyGridCallback(map_msg);

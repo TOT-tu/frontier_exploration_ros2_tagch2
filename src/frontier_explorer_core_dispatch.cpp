@@ -152,6 +152,13 @@ void FrontierExplorerCore::try_send_next_goal()
   }
 
   record_start_pose(*current_pose);
+  if (ours_satisficing_stop_latched_) {
+    if (!cancel_request_in_progress && goal_state == GoalLifecycleState::IDLE &&
+      !ours_endgame_action_uncertain_) {
+      request_completion_return(*current_pose);
+    }
+    return;
+  }
 
   if (!pending_frontier_sequence.empty()) {
     // Replacement/preemption path already computed a concrete next target.
@@ -254,6 +261,7 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
+  if (evaluate_ours_endgame(*current_pose, filtered_frontiers)) {return;}
   no_frontiers_reported = false;
   publish_frontier_markers(filtered_frontiers);
   FrontierSequence frontier_sequence;
@@ -588,6 +596,10 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
 void FrontierExplorerCore::start_exploration_session()
 {
   reset_exploration_runtime_state(true);
+  endgame_progress_.clear(); endgame_previous_map_.reset(); endgame_previous_pose_.reset();
+  endgame_motion_ = 0.0; endgame_new_known_ = 0.0;
+  ours_satisficing_stop_latched_ = false;
+  ours_endgame_action_uncertain_ = false;
   exploration_enabled = true;
   if (params.frontier_suppression_enabled) {
     frontier_suppression_activation_ns_ =
@@ -1293,7 +1305,11 @@ bool FrontierExplorerCore::dispatch_pending_frontier_goal(
 void FrontierExplorerCore::handle_exploration_complete(const geometry_msgs::msg::Pose & current_pose)
 {
   callbacks.on_exploration_complete();
+  request_completion_return(current_pose);
+}
 
+void FrontierExplorerCore::request_completion_return(const geometry_msgs::msg::Pose & current_pose)
+{
   if (return_to_start_completed) {
     return;
   }
@@ -1536,6 +1552,11 @@ void FrontierExplorerCore::goal_response_callback(
   }
 
   const auto context = dispatch_context_for(dispatch_id);
+  if (dispatch_id == current_dispatch_id && !accepted &&
+    error_message.rfind("SUBMISSION_UNCERTAIN:", 0U) == 0U) {
+    ours_endgame_action_uncertain_ = true;
+  }
+
 
   if (!accepted) {
     if (dispatch_id != current_dispatch_id) {
@@ -1604,6 +1625,14 @@ void FrontierExplorerCore::get_result_callback(
   const std::string & exception_text)
 {
   const auto context = dispatch_context_for(dispatch_id);
+  if (dispatch_id == current_dispatch_id && (!exception_text.empty() ||
+    (status != action_msgs::msg::GoalStatus::STATUS_SUCCEEDED &&
+    status != action_msgs::msg::GoalStatus::STATUS_CANCELED &&
+    status != action_msgs::msg::GoalStatus::STATUS_ABORTED))) {
+    // Sticky within this session: losing a result is not proof of cleanup.
+    ours_endgame_action_uncertain_ = true;
+  }
+
   // Cache derived values early so later cleanup cannot invalidate log/context decisions.
   const std::string goal_kind = context.has_value() ? context->goal_kind : "";
   const FrontierSequence frontier_sequence = context.has_value() ? context->frontier_sequence : FrontierSequence{};

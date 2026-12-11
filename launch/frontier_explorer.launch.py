@@ -36,6 +36,8 @@ def _create_frontier_actions(context):
         raise ValueError(f"invalid boolean launch value: {value!r}")
 
     frontier_overrides: dict[str, Any] = {
+        "ours_endgame_policy_mode": ParameterValue(LaunchConfiguration("ours_endgame_policy_mode"), value_type=str),
+        "ours_endgame_evidence_directory": ParameterValue(LaunchConfiguration("ours_endgame_evidence_directory"), value_type=str),
         "use_sim_time": as_bool(use_sim_time.perform(context)),
         "map_qos_durability": map_qos_durability,
         "map_qos_autodetect_on_startup": map_qos_autodetect_on_startup,
@@ -72,6 +74,8 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument("ours_endgame_policy_mode", default_value="off"),
+            DeclareLaunchArgument("ours_endgame_evidence_directory", default_value=""),
             DeclareLaunchArgument(
                 "namespace",
                 default_value="",
