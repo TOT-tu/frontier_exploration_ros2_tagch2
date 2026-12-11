@@ -20,3 +20,4 @@ bool baseline_output_eligible
 bool baseline_raw_cost_changed
 string baseline_rejection_reason
 bool recoverable_raw_cost_change
+bool lightweight_noncertified_estimate

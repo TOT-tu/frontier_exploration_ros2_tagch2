@@ -1639,6 +1639,12 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   }
   const bool restart_required =
     message->status == msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED;
+  if (message->lightweight_noncertified_estimate) {
+    RCLCPP_INFO(get_logger(), "LIGHTWEIGHT_NONCERTIFIED_ESTIMATE decision=%lu matrix=%lu cleanup=%s",
+      static_cast<unsigned long>(message->decision_id),
+      static_cast<unsigned long>(message->matrix_revision),
+      message->query_cleanup_confirmed ? "confirmed" : "unconfirmed");
+  }
   const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
     "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";

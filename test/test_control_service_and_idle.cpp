@@ -907,7 +907,8 @@ TEST_F(FrontierControlNodeTests, CurrentUnconfirmedTagCh2ResultsSafetyBlockProdu
       msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION})
   {
     FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(*node_, batch, 11U, frontier);
-    const auto result = make_tag_ch2_result(status, false);
+    auto result = make_tag_ch2_result(status, false);
+    result.lightweight_noncertified_estimate = true;
     FrontierExplorerNodeTestAccess::receive(*node_, result);
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
     EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
@@ -923,6 +924,7 @@ TEST_F(FrontierControlNodeTests, RejectsTagCh2SourceSequenceMappingMismatch)
   auto result = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true, 11U);
   result.selected_source_index = 77U;
+  result.lightweight_noncertified_estimate = true;
   FrontierExplorerNodeTestAccess::receive(*node_, result);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::waiting_decision(*node_));
