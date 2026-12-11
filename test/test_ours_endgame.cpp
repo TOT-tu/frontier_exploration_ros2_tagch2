@@ -11,6 +11,7 @@ struct Fixture {
  FrontierSequence candidates; std::vector<GoalDispatchRequest> dispatches;
  std::vector<FrontierDecisionBatchObservation> batches;
  std::vector<std::string> evaluations;
+ std::vector<std::string> progress_resets;
  std::unique_ptr<FrontierExplorerCore> core;
  Fixture(std::string mode="active", std::string strategy="two_stage_ours", std::string decision="tag_ch2_refinement") {
   pose.position.x=1; pose.position.y=1; pose.orientation.w=1;
@@ -38,6 +39,8 @@ struct Fixture {
   cb.on_ours_satisficing_stop=[this](){++stops;}; cb.on_exploration_complete=[this](){++natural;};
   cb.on_return_to_start_succeeded=[this](int){++returned;};
   cb.on_endgame_evaluation=[this](const std::string & v){evaluations.push_back(v);};
+  cb.on_endgame_progress_reset=[this](const std::string & v,const auto & msg){
+   EXPECT_GT(msg.info.width,0U); progress_resets.push_back(v);};
   cb.dispatch_goal_request=[this](const GoalDispatchRequest & r){dispatches.push_back(r);};
   core=std::make_unique<FrontierExplorerCore>(p,cb);
   geometry_msgs::msg::PoseStamped start; start.header.frame_id="map"; start.pose=pose; core->start_pose=start;
@@ -107,5 +110,55 @@ TEST(OursEndgame,GeometryClockAndMapExpansion) {
  for(int y=0;y<100;++y) {for(int x=0;x<160;++x) {expanded.data[y*170+x]=f.grid.data[y*160+x];}}
  expanded.header.stamp.sec=35; f.now=35000000000LL; f.pose.position.y+=0.25;
  f.core->ingestRawMapUpdate(OccupancyGrid2d(expanded)); f.run(); f.expect_condition("D",true);
+}
+TEST(OursEndgame,ContinuousMapProgressAndReasonedResets) {
+ Fixture continuous("shadow"); continuous.history(); continuous.run();
+ continuous.expect_condition("D",true);
+ Fixture f("shadow"); f.history();
+ EXPECT_TRUE(f.progress_resets.empty());
+ f.now+=1000000000LL; f.grid.header.stamp.sec=35;
+ f.grid.info.origin.position.x=0.05;
+ f.core->ingestRawMapUpdate(OccupancyGrid2d(f.grid));
+ ASSERT_EQ(f.progress_resets.size(),1U);
+ EXPECT_NE(f.progress_resets.back().find("MAP_ORIGIN_NON_CELL_SHIFT"),std::string::npos);
+ EXPECT_NE(f.progress_resets.back().find("\"map_generation\":35"),std::string::npos);
+ f.run(); f.expect_condition("D",false);
+}
+TEST(OursEndgame,ProgressResetReasonCounterexamples) {
+ const std::vector<std::string> reasons={"MAP_MESSAGE_GAP","MAP_STAMP_NON_MONOTONIC",
+  "MAP_RESOLUTION_CHANGED","KNOWN_CELL_REVERTED_TO_UNKNOWN",
+  "POSE_MOTION_DISCONTINUITY","TF_MISSING_STALE_OR_WRONG_FRAME"};
+ for(size_t case_id=0;case_id<reasons.size();++case_id) {
+  Fixture f("shadow"); f.history(); f.now=35000000000LL; f.grid.header.stamp.sec=35;
+  if(case_id==0) {f.now=41000000000LL; f.grid.header.stamp.sec=41;}
+  if(case_id==1) {f.now=34000000000LL; f.grid.header.stamp.sec=34;}
+  if(case_id==2) {f.grid.info.resolution=0.2;}
+  if(case_id==3) {f.grid.data[5]=-1;}
+  if(case_id==4) {f.pose.position.y+=20;}
+  if(case_id==5) {f.core->callbacks.get_current_pose_metadata=[](){return
+    std::optional<FrontierRobotPoseMetadata>{};};}
+  f.core->ingestRawMapUpdate(OccupancyGrid2d(f.grid));
+  ASSERT_EQ(f.progress_resets.size(),1U) << case_id;
+  EXPECT_NE(f.progress_resets[0].find(reasons[case_id]),std::string::npos) << f.progress_resets[0];
+ }
+}
+TEST(OursEndgame,UnknownGoalUsesOnlySafeNearbyObservation) {
+ Fixture f("shadow"); f.grid.data[50*160+119]=-1; f.costs.data[50*160+119]=-1;
+ f.history(); f.run();
+ ASSERT_EQ(f.evaluations.size(),1U);
+ EXPECT_NE(f.evaluations[0].find("\"global_endpoint_cost\":-1"),std::string::npos);
+ EXPECT_NE(f.evaluations[0].find("ALTERNATE_KNOWN_FREE_OBSERVATION_ESTIMATE"),std::string::npos);
+ EXPECT_NE(f.evaluations[0].find("\"gain_observation_x\":"),std::string::npos);
+ EXPECT_EQ(f.evaluations[0].find("\"predicted_visible_reveal_m\":null"),std::string::npos);
+ EXPECT_EQ(f.stops,0);
+}
+TEST(OursEndgame,UnknownOrBlockedObservationCannotGrantGain) {
+ for(int cost:{-1,100}) {
+  Fixture f("shadow"); f.grid.data[50*160+119]=-1;
+  for(int y=49;y<=51;++y) {for(int x=119;x<=121;++x) {f.costs.data[y*160+x]=cost;}}
+  f.history(); f.run(); ASSERT_EQ(f.evaluations.size(),1U);
+  EXPECT_NE(f.evaluations[0].find("\"predicted_visible_reveal_m\":null"),std::string::npos);
+  f.expect_condition("B",false); EXPECT_EQ(f.stops,0);
+ }
 }
 } }

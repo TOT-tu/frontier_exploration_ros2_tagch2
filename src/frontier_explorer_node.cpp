@@ -574,6 +574,19 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
         if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_EVIDENCE_WRITE_FAILED");}
       }
     };
+  callbacks.on_endgame_progress_reset = [this](
+    const std::string & record, const nav_msgs::msg::OccupancyGrid & map_msg) {
+      const auto directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
+      if (directory.empty()) {return;}
+      const auto generation = core_ ? core_->map_generation + 1 : 0;
+      if (!persist_endgame_map(directory + "/ours_endgame_reset_map_" +
+        std::to_string(generation) + ".json", map_msg)) {
+        RCLCPP_ERROR(this->get_logger(), "ENDGAME_RESET_MAP_EVIDENCE_WRITE_FAILED");
+      }
+      std::ofstream out(directory + "/ours_endgame_progress_resets.jsonl", std::ios::app);
+      out << record << '\n'; out.flush();
+      if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_RESET_EVIDENCE_WRITE_FAILED");}
+    };
   callbacks.on_exploration_complete = [this]() {
       if (!episode_frontier_exhausted_published_) {
         if (this->publishEpisodeBoundaryEvent("FRONTIER_EXHAUSTED")) {

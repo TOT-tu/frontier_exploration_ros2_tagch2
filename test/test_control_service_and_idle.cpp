@@ -167,6 +167,8 @@ public:
     grid.info.origin.orientation.w=1; grid.data={-1,0,100,0};
     node.core_->map=OccupancyGrid2d(grid);
     node.core_->callbacks.on_endgame_evaluation("{\"map_stamp_ns\":10000000000}");
+    node.core_->callbacks.on_endgame_progress_reset(
+      "{\"reason\":\"MAP_ORIGIN_NON_CELL_SHIFT\",\"map_generation\":1}", grid);
     node.core_->callbacks.on_ours_satisficing_stop();
   }
 
@@ -1240,6 +1242,12 @@ TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
   EXPECT_NE(content.find("\"stamp_ns\":10000000000"),std::string::npos);
   EXPECT_NE(content.find("\"data\":[-1,0,100,0]"),std::string::npos);
   EXPECT_TRUE(std::filesystem::is_regular_file(evidence / "ours_endgame_evaluations.jsonl"));
+  std::ifstream reset_map_file(evidence / "ours_endgame_reset_map_1.json");
+  std::string reset_map((std::istreambuf_iterator<char>(reset_map_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(reset_map.find("\"data\":[-1,0,100,0]"), std::string::npos);
+  std::ifstream reset_events_file(evidence / "ours_endgame_progress_resets.jsonl");
+  std::string reset_events((std::istreambuf_iterator<char>(reset_events_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(reset_events.find("MAP_ORIGIN_NON_CELL_SHIFT"), std::string::npos);
   std::filesystem::remove_all(evidence);
 }
 

@@ -40,11 +40,40 @@ void FrontierExplorerCore::observe_endgame_progress(const OccupancyGrid2d & next
   if (!exploration_enabled || params.ours_endgame_policy_mode == "off") {return;}
   const auto pose = callbacks.get_current_pose(); const int64_t t = stamp(next.map());
   const double age = (callbacks.now_ns() - t) * 1e-9;
-  auto reset = [&]() {endgame_progress_.clear(); endgame_previous_map_.reset();
+  auto reset = [&](const std::string & reason, double dt = 0, double ox = 0,
+    double oy = 0, double moved = 0) {
+    std::ostringstream record;
+    const auto & info = next.map().info;
+    record << std::setprecision(12) << std::boolalpha
+      << "{\"schema\":\"tag_ch2_endgame_progress_reset_v1\",\"reason\":" << std::quoted(reason)
+      << ",\"run_id\":" << std::quoted(params.tag_ch2_run_id)
+      << ",\"session_id\":" << std::quoted(params.tag_ch2_candidate_export_session_id)
+      << ",\"map_generation\":" << (map_generation + 1)
+      << ",\"map_file\":\"ours_endgame_reset_map_" << (map_generation + 1) << ".json\""
+      << ",\"map_stamp_ns\":" << t << ",\"now_ns\":" << callbacks.now_ns()
+      << ",\"previous_map_stamp_ns\":" << (endgame_previous_map_ ? stamp(endgame_previous_map_->map()) : 0)
+      << ",\"previous_samples\":" << endgame_progress_.size()
+      << ",\"previous_window_s\":" <<
+      (endgame_progress_.size() >= 2 ? (endgame_progress_.back().stamp - endgame_progress_.front().stamp) * 1e-9 : 0)
+      << ",\"frame\":" << std::quoted(next.map().header.frame_id)
+      << ",\"width\":" << info.width << ",\"height\":" << info.height
+      << ",\"resolution_m\":" << info.resolution
+      << ",\"origin_x\":" << info.origin.position.x << ",\"origin_y\":" << info.origin.position.y
+      << ",\"dt_s\":" << dt << ",\"origin_delta_cells_x\":" << ox
+      << ",\"origin_delta_cells_y\":" << oy << ",\"motion_delta_m\":" << moved << '}';
+    if (callbacks.on_endgame_progress_reset) {
+      callbacks.on_endgame_progress_reset(record.str(), next.map());
+    }
+    endgame_progress_.clear(); endgame_previous_map_.reset();
     endgame_previous_pose_.reset(); endgame_motion_ = 0; endgame_new_known_ = 0;};
-  if (!geometry_ok(next, params.global_frame) || !pose || !pose_ok(*pose) || t <= 0 ||
-    age < 0 || age > params.ours_endgame_max_map_gap_s ||
-    !pose_metadata_ok(callbacks, params.global_frame, t, params.ours_endgame_max_map_gap_s)) {reset(); return;}
+  if (!geometry_ok(next, params.global_frame)) {reset("MAP_GEOMETRY_OR_FRAME_INVALID"); return;}
+  if (!pose || !pose_ok(*pose)) {reset("POSE_MISSING_OR_INVALID"); return;}
+  if (t <= 0) {reset("MAP_STAMP_INVALID"); return;}
+  if (age < 0) {reset("MAP_STAMP_IN_FUTURE"); return;}
+  if (age > params.ours_endgame_max_map_gap_s) {reset("MAP_STALE"); return;}
+  if (!pose_metadata_ok(callbacks, params.global_frame, t, params.ours_endgame_max_map_gap_s)) {
+    reset("TF_MISSING_STALE_OR_WRONG_FRAME"); return;
+  }
   double discovered = 0, moved = 0;
   bool continuous = endgame_previous_map_ && endgame_previous_pose_ && !endgame_progress_.empty();
   if (continuous) {
@@ -55,28 +84,37 @@ void FrontierExplorerCore::observe_endgame_progress(const OccupancyGrid2d & next
     const double oy = (b.origin.position.y - a.origin.position.y) / a.resolution;
     moved = std::hypot(pose->position.x - endgame_previous_pose_->position.x,
       pose->position.y - endgame_previous_pose_->position.y);
-    continuous = dt > 0 && dt <= params.ours_endgame_max_map_gap_s &&
-      std::abs(a.resolution - b.resolution) < 1e-9 &&
-      std::abs(ox - std::round(ox)) < 1e-6 && std::abs(oy - std::round(oy)) < 1e-6 &&
-      moved <= params.max_linear_speed_vmax * dt + 0.5;
+    std::string reason;
+    if (dt <= 0) {reason = "MAP_STAMP_NON_MONOTONIC";}
+    else if (dt > params.ours_endgame_max_map_gap_s) {reason = "MAP_MESSAGE_GAP";}
+    else if (std::abs(a.resolution - b.resolution) >= 1e-9) {reason = "MAP_RESOLUTION_CHANGED";}
+    else if (std::abs(ox - std::round(ox)) >= 1e-6 ||
+      std::abs(oy - std::round(oy)) >= 1e-6) {reason = "MAP_ORIGIN_NON_CELL_SHIFT";}
+    else if (moved > params.max_linear_speed_vmax * dt + 0.5) {
+      reason = "POSE_MOTION_DISCONTINUITY";
+    }
+    continuous = reason.empty();
     if (continuous) {
       const int dx = int(std::round(ox)), dy = int(std::round(oy));
       // Expansion is supported. Contraction/lost source region invalidates the window.
       continuous = dx <= 0 && dy <= 0 && int(b.width) + dx >= int(a.width) &&
         int(b.height) + dy >= int(a.height);
+      if (!continuous) {reason = "MAP_CONTRACTION_OR_SOURCE_LOSS";}
       for (int y = 0; continuous && y < int(b.height); ++y) {
         for (int x = 0; x < int(b.width); ++x) {
           const int old_x = x + dx, old_y = y + dy;
           const bool overlap = old_x >= 0 && old_y >= 0 && old_x < int(a.width) && old_y < int(a.height);
           const int old = overlap ? prev.getCost(old_x, old_y) : -1;
           const int now = next.getCost(x, y);
-          if (old >= 0 && now < 0) {continuous = false; break;}
+          if (old >= 0 && now < 0) {
+            continuous = false; reason = "KNOWN_CELL_REVERTED_TO_UNKNOWN"; break;
+          }
           if (old < 0 && now >= 0) {discovered += double(b.resolution) * b.resolution;}
         }
       }
     }
+    if (!continuous) {reset(reason, dt, ox, oy, moved); discovered = 0; moved = 0;}
   }
-  if (!continuous) {reset(); discovered = 0; moved = 0;}
   endgame_motion_ += moved; endgame_new_known_ += discovered;
   endgame_progress_.push_back({t, endgame_motion_, endgame_new_known_});
   while (endgame_progress_.size() > 2 &&
@@ -84,7 +122,7 @@ void FrontierExplorerCore::observe_endgame_progress(const OccupancyGrid2d & next
     endgame_progress_.pop_front();
   }
   // A pathological high-rate source may exhaust this bound: discard evidence, never stop.
-  if (endgame_progress_.size() > 256) {reset(); return;}
+  if (endgame_progress_.size() > 256) {reset("PROGRESS_SAMPLE_LIMIT"); return;}
   endgame_previous_map_ = next; endgame_previous_pose_ = pose;
 }
 
@@ -129,25 +167,63 @@ bool FrontierExplorerCore::evaluate_ours_endgame(
     const auto & f = candidates[k]; const auto target = frontier_position(f);
     const double distance = std::hypot(target.first - pose.position.x, target.second - pose.position.y);
     std::optional<double> gain; std::optional<int> endpoint;
+    std::optional<std::pair<double, double>> gain_observation;
+    std::string gain_status = "NOT_AVAILABLE";
     std::string potential = "NOT_EVALUATED";
     if (A && trusted) {
       int cx, cy;
       if (costmap->worldToMapNoThrow(target.first, target.second, cx, cy)) {
         endpoint = costmap->getCost(cx, cy);
       }
-      geometry_msgs::msg::Pose sensor; sensor.position.x = target.first; sensor.position.y = target.second;
       const auto ref = frontier_reference_point(f);
-      sensor.orientation = detail::quaternion_from_yaw(std::atan2(ref.second - target.second,
-        ref.first - target.first) + params.goal_preemption_lidar_yaw_offset_deg * detail::kPi / 180.0);
-      if (f.visible_reveal_bounds && endpoint && *endpoint >= 0 && *endpoint < params.occ_threshold) {
-        const auto v = compute_visible_reveal_gain(sensor, *map, *costmap, std::nullopt,
-          params.goal_preemption_lidar_range_m, params.goal_preemption_lidar_fov_deg,
-          params.goal_preemption_lidar_ray_step_deg, f.visible_reveal_bounds);
-        if (v && std::isfinite(v->visible_reveal_length_m)) {gain = v->visible_reveal_length_m;}
+      int gx = 0, gy = 0;
+      // The navigation goal comes from the optimized Decision Map. It may be
+      // unknown in the raw Occupancy/Global Costmap; never certify that goal
+      // as an observation pose by converting -1 to free.
+      if (f.visible_reveal_bounds &&
+        map->worldToMapNoThrow(target.first, target.second, gx, gy)) {
+        const int radius = std::min(10, std::max(1, int(std::ceil(
+          0.30 / double(map->map().info.resolution)))));
+        const auto bounds = *f.visible_reveal_bounds;
+        for (int y = std::max(bounds.min_y, gy - radius);
+          y <= std::min(bounds.max_y, gy + radius); ++y) {
+          for (int x = std::max(bounds.min_x, gx - radius);
+            x <= std::min(bounds.max_x, gx + radius); ++x) {
+            if (x < 0 || y < 0 || x >= map->getSizeX() || y >= map->getSizeY() ||
+              map->getCost(x, y) != 0) {continue;}
+            const auto point = map->mapToWorld(x, y);
+            if (std::hypot(point.first - target.first, point.second - target.second) > 0.30) {
+              continue;
+            }
+            int cost_x = 0, cost_y = 0;
+            if (!costmap->worldToMapNoThrow(point.first, point.second, cost_x, cost_y)) {continue;}
+            const int observation_cost = costmap->getCost(cost_x, cost_y);
+            if (observation_cost < 0 || observation_cost >= params.occ_threshold) {continue;}
+            geometry_msgs::msg::Pose sensor;
+            sensor.position.x = point.first; sensor.position.y = point.second;
+            sensor.orientation = detail::quaternion_from_yaw(
+              std::atan2(ref.second - point.second, ref.first - point.first) +
+              params.goal_preemption_lidar_yaw_offset_deg * detail::kPi / 180.0);
+            const auto v = compute_visible_reveal_gain(sensor, *map, *costmap, std::nullopt,
+              params.goal_preemption_lidar_range_m, params.goal_preemption_lidar_fov_deg,
+              params.goal_preemption_lidar_ray_step_deg, f.visible_reveal_bounds);
+            if (v && std::isfinite(v->visible_reveal_length_m) &&
+              (!gain || v->visible_reveal_length_m > *gain)) {
+              gain = v->visible_reveal_length_m; gain_observation = point;
+            }
+          }
+        }
+        if (gain) {
+          gain_status = map->getCost(gx, gy) == 0 && endpoint && *endpoint >= 0 &&
+            *endpoint < params.occ_threshold &&
+            std::hypot(gain_observation->first - target.first,
+            gain_observation->second - target.second) <= double(map->map().info.resolution) ?
+            "KNOWN_FREE_GOAL_NEARBY_ESTIMATE" : "ALTERNATE_KNOWN_FREE_OBSERVATION_ESTIMATE";
+        }
       }
-      candidate_evidence_valid = candidate_evidence_valid && gain.has_value() && endpoint.has_value();
+      candidate_evidence_valid = candidate_evidence_valid && gain.has_value();
       B = B && gain && *gain <= params.ours_endgame_max_reveal_m;
-      C = C && gain && endpoint && *endpoint >= 0 && *endpoint < params.occ_threshold &&
+      C = C && gain &&
         distance >= params.ours_endgame_min_distance_m &&
         distance / std::max(gain.value_or(0), double(map->map().info.resolution)) >=
         params.ours_endgame_min_distance_gain_ratio;
@@ -209,7 +285,9 @@ bool FrontierExplorerCore::evaluate_ours_endgame(
        << ",\"euclidean_distance_m\":" << distance << ",\"planner_cost_status\":\"NOT_AVAILABLE\""
        << ",\"global_endpoint_cost\":" << (endpoint ? std::to_string(*endpoint) : "null")
        << ",\"predicted_visible_reveal_m\":" << (gain ? std::to_string(*gain) : "null")
-       << ",\"gain_status\":\"" << (gain ? "LOCAL_FRONTIER_LENGTH_ESTIMATE" : "NOT_AVAILABLE")
+       << ",\"gain_observation_x\":" << (gain_observation ? std::to_string(gain_observation->first) : "null")
+       << ",\"gain_observation_y\":" << (gain_observation ? std::to_string(gain_observation->second) : "null")
+       << ",\"gain_status\":\"" << gain_status
        << "\",\"unknown_status\":\"" << potential << "\"}";
   }
   cs << ']';
