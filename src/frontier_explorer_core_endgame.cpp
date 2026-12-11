@@ -1,8 +1,10 @@
 #include "frontier_exploration_ros2/frontier_explorer_core.hpp"
 #include "frontier_explorer_core_detail.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <queue>
 #include <sstream>
 #include <unordered_set>
@@ -14,9 +16,19 @@ int64_t stamp(const nav_msgs::msg::OccupancyGrid & g) {
 }
 bool geometry_ok(const OccupancyGrid2d & m, const std::string & frame) {
   const auto & g = m.map(); const auto & i = g.info; const auto & q = i.origin.orientation;
+  const double xmax = i.origin.position.x + double(i.width) * i.resolution;
+  const double ymax = i.origin.position.y + double(i.height) * i.resolution;
   return g.header.frame_id == frame && i.width && i.height &&
+    i.width < uint32_t(std::numeric_limits<int>::max() - 2) &&
+    i.height < uint32_t(std::numeric_limits<int>::max() - 2) &&
+    size_t(i.width) <= std::numeric_limits<size_t>::max() / i.height &&
     g.data.size() == size_t(i.width) * i.height && std::isfinite(i.resolution) && i.resolution > 0 &&
     std::isfinite(i.origin.position.x) && std::isfinite(i.origin.position.y) &&
+    std::isfinite(i.origin.position.z) && std::abs(i.origin.position.z) < 1e-8 &&
+    std::isfinite(xmax) && std::isfinite(ymax) &&
+    xmax > i.origin.position.x && ymax > i.origin.position.y &&
+    i.origin.position.x + i.resolution > i.origin.position.x &&
+    i.origin.position.y + i.resolution > i.origin.position.y &&
     std::abs(q.x) < 1e-8 && std::abs(q.y) < 1e-8 && std::abs(q.z) < 1e-8 &&
     std::abs(q.w - 1) < 1e-8 && std::all_of(g.data.begin(), g.data.end(),
     [](int v) {return v >= -1 && v <= 100;});
@@ -33,6 +45,76 @@ bool pose_metadata_ok(const FrontierExplorerCoreCallbacks & cb,
 }
 bool pose_ok(const geometry_msgs::msg::Pose & p) {
   return std::isfinite(p.position.x) && std::isfinite(p.position.y);
+}
+struct WorldKnownDifference {
+  double upper_m2{0};
+  bool complete_known_cell_lost{false};
+};
+// Each grid is a disjoint partition of world-space rectangles. A current known
+// cell can intersect only a bounded number of old cells at equal resolution.
+// Sum the intersections with old known cells, then round the uncovered area
+// *up*. This also handles sub-cell origins and map expansion without resampling.
+WorldKnownDifference known_difference_upper(
+  const OccupancyGrid2d & outer, const OccupancyGrid2d & inner) {
+  const auto & a = outer.map().info; const auto & b = inner.map().info;
+  const double r = a.resolution;
+  WorldKnownDifference result;
+  if (a.origin.position.x == b.origin.position.x &&
+    a.origin.position.y == b.origin.position.y) {
+    // Most SLAM updates keep geometry fixed. This exact-index path preserves
+    // the previous O(N) result and avoids rectangle arithmetic on every map.
+    for (int y = 0; y < int(a.height); ++y) {
+      for (int x = 0; x < int(a.width); ++x) {
+        if (outer.getCost(x, y) < 0) {continue;}
+        if (x >= int(b.width) || y >= int(b.height) || inner.getCost(x, y) < 0) {
+          result.upper_m2 += r * r;
+          result.complete_known_cell_lost = true;
+        }
+      }
+    }
+    return result;
+  }
+  auto bounded = [](double value, uint32_t size) {
+    return int(std::clamp(value, 0.0, double(size)));
+  };
+  for (int y = 0; y < int(a.height); ++y) {
+    for (int x = 0; x < int(a.width); ++x) {
+      if (outer.getCost(x, y) < 0) {continue;}
+      const double x0 = a.origin.position.x + double(x) * r;
+      const double y0 = a.origin.position.y + double(y) * r;
+      const double x1 = x0 + r, y1 = y0 + r;
+      const double cell_area = (x1 - x0) * (y1 - y0);
+      // Equal-resolution rectangles intersect at most two cells per axis.
+      // If rounding puts an infinitesimal sliver in a third cell, omitting its
+      // overlap can only overestimate new area; it cannot lower the bound.
+      const int bx0 = bounded(std::floor((x0 - b.origin.position.x) / r), b.width);
+      const int by0 = bounded(std::floor((y0 - b.origin.position.y) / r), b.height);
+      const int bx1 = std::min(bx0 + 2, int(b.width));
+      const int by1 = std::min(by0 + 2, int(b.height));
+      double overlap = 0;
+      for (int j = by0; j < by1; ++j) {
+        for (int i = bx0; i < bx1; ++i) {
+          if (inner.getCost(i, j) < 0) {continue;}
+          const double xx0 = b.origin.position.x + double(i) * r;
+          const double yy0 = b.origin.position.y + double(j) * r;
+          overlap += std::max(0.0, std::min(x1, xx0 + r) - std::max(x0, xx0)) *
+            std::max(0.0, std::min(y1, yy0 + r) - std::max(y0, yy0));
+        }
+      }
+      // 128 ulps of coordinate arithmetic per cell cover endpoint construction,
+      // four intersections and their sum. The term is upward only, never a
+      // tolerance that can erase positive progress. It is tiny at Bookstore scale.
+      const double error = 128 * std::numeric_limits<double>::epsilon() *
+        (1 + std::abs(x0) + std::abs(x1) + std::abs(y0) + std::abs(y1)) * r;
+      const double uncovered = std::max(0.0, cell_area - overlap);
+      if (uncovered > 0 || a.origin.position.x != b.origin.position.x ||
+        a.origin.position.y != b.origin.position.y) {
+        result.upper_m2 += std::min(cell_area, uncovered + error);
+      }
+      if (overlap <= error) {result.complete_known_cell_lost = true;}
+    }
+  }
+  return result;
 }
 }
 
@@ -88,28 +170,54 @@ void FrontierExplorerCore::observe_endgame_progress(const OccupancyGrid2d & next
     if (dt <= 0) {reason = "MAP_STAMP_NON_MONOTONIC";}
     else if (dt > params.ours_endgame_max_map_gap_s) {reason = "MAP_MESSAGE_GAP";}
     else if (std::abs(a.resolution - b.resolution) >= 1e-9) {reason = "MAP_RESOLUTION_CHANGED";}
-    else if (std::abs(ox - std::round(ox)) >= 1e-6 ||
-      std::abs(oy - std::round(oy)) >= 1e-6) {reason = "MAP_ORIGIN_NON_CELL_SHIFT";}
     else if (moved > params.max_linear_speed_vmax * dt + 0.5) {
       reason = "POSE_MOTION_DISCONTINUITY";
     }
+    else {
+      const double r = a.resolution;
+      const double xmin = a.origin.position.x, ymin = a.origin.position.y;
+      const double xmax = xmin + double(a.width) * r, ymax = ymin + double(a.height) * r;
+      const double nxmin = b.origin.position.x, nymin = b.origin.position.y;
+      const double nxmax = nxmin + double(b.width) * r;
+      const double nymax = nymin + double(b.height) * r;
+      // A sub-cell border trim can follow a changed origin. Larger loss of the
+      // source extent cannot be treated as a continuous observation window.
+      if (!std::isfinite(xmax) || !std::isfinite(ymax) || !std::isfinite(nxmax) ||
+        !std::isfinite(nymax) || nxmin > xmin + r || nymin > ymin + r ||
+        nxmax < xmax - r || nymax < ymax - r) {
+        reason = "MAP_CONTRACTION_OR_SOURCE_LOSS";
+      }
+    }
     continuous = reason.empty();
     if (continuous) {
-      const int dx = int(std::round(ox)), dy = int(std::round(oy));
-      // Expansion is supported. Contraction/lost source region invalidates the window.
-      continuous = dx <= 0 && dy <= 0 && int(b.width) + dx >= int(a.width) &&
-        int(b.height) + dy >= int(a.height);
-      if (!continuous) {reason = "MAP_CONTRACTION_OR_SOURCE_LOSS";}
-      for (int y = 0; continuous && y < int(b.height); ++y) {
-        for (int x = 0; x < int(b.width); ++x) {
-          const int old_x = x + dx, old_y = y + dy;
-          const bool overlap = old_x >= 0 && old_y >= 0 && old_x < int(a.width) && old_y < int(a.height);
-          const int old = overlap ? prev.getCost(old_x, old_y) : -1;
-          const int now = next.getCost(x, y);
-          if (old >= 0 && now < 0) {
-            continuous = false; reason = "KNOWN_CELL_REVERTED_TO_UNKNOWN"; break;
-          }
-          if (old < 0 && now >= 0) {discovered += double(b.resolution) * b.resolution;}
+      const auto comparison_started = std::chrono::steady_clock::now();
+      const auto gain = known_difference_upper(next, prev);
+      const auto loss = known_difference_upper(prev, next);
+      const auto comparison_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - comparison_started).count();
+      if (loss.complete_known_cell_lost || !std::isfinite(gain.upper_m2) ||
+        !std::isfinite(loss.upper_m2)) {
+        continuous = false; reason = "KNOWN_CELL_REVERTED_TO_UNKNOWN";
+      } else {
+        // Apparent loss from fractional regridding is charged as progress. It
+        // can only make low-progress termination harder, never easier.
+        discovered = gain.upper_m2 + loss.upper_m2;
+        if (callbacks.on_endgame_progress_observation) {
+          std::ostringstream out; out << std::setprecision(12) << std::boolalpha
+            << "{\"schema\":\"tag_ch2_world_progress_observation_v1\",\"run_id\":"
+            << std::quoted(params.tag_ch2_run_id)
+            << ",\"map_generation\":" << (map_generation + 1)
+            << ",\"map_stamp_ns\":" << t
+            << ",\"origin_delta_cells_x\":" << ox
+            << ",\"origin_delta_cells_y\":" << oy
+            << ",\"world_new_known_upper_m2\":" << gain.upper_m2
+            << ",\"world_known_loss_upper_m2\":" << loss.upper_m2
+            << ",\"conservative_progress_m2\":" << discovered
+            << ",\"comparison_us\":" << comparison_us
+            << ",\"map_cells\":" << size_t(b.width) * b.height
+            << ",\"motion_delta_m\":" << moved
+            << ",\"dt_s\":" << dt << '}';
+          callbacks.on_endgame_progress_observation(out.str());
         }
       }
     }

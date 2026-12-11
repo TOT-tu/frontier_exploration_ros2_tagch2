@@ -201,6 +201,7 @@ struct FrontierExplorerCoreCallbacks
   std::function<bool(std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &)> request_tag_ch2_decision;
   std::function<void(const std::string &)> on_endgame_evaluation;
   std::function<void(const std::string &, const nav_msgs::msg::OccupancyGrid &)> on_endgame_progress_reset;
+  std::function<void(const std::string &)> on_endgame_progress_observation;
   std::function<void()> on_ours_satisficing_stop;
   // Completion hook lets the ROS-facing node trigger optional post-completion side effects.
   std::function<void()> on_exploration_complete;

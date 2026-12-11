@@ -169,6 +169,8 @@ public:
     node.core_->callbacks.on_endgame_evaluation("{\"map_stamp_ns\":10000000000}");
     node.core_->callbacks.on_endgame_progress_reset(
       "{\"reason\":\"MAP_ORIGIN_NON_CELL_SHIFT\",\"map_generation\":1}", grid);
+    node.core_->callbacks.on_endgame_progress_observation(
+      "{\"schema\":\"tag_ch2_world_progress_observation_v1\",\"map_generation\":2}");
     node.core_->callbacks.on_ours_satisficing_stop();
   }
 
@@ -1248,6 +1250,9 @@ TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
   std::ifstream reset_events_file(evidence / "ours_endgame_progress_resets.jsonl");
   std::string reset_events((std::istreambuf_iterator<char>(reset_events_file)), std::istreambuf_iterator<char>());
   EXPECT_NE(reset_events.find("MAP_ORIGIN_NON_CELL_SHIFT"), std::string::npos);
+  std::ifstream progress_file(evidence / "ours_endgame_progress_observations.jsonl");
+  std::string progress((std::istreambuf_iterator<char>(progress_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(progress.find("tag_ch2_world_progress_observation_v1"), std::string::npos);
   std::filesystem::remove_all(evidence);
 }
 

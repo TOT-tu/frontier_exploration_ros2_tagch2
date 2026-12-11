@@ -587,6 +587,13 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       out << record << '\n'; out.flush();
       if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_RESET_EVIDENCE_WRITE_FAILED");}
     };
+  callbacks.on_endgame_progress_observation = [this](const std::string & record) {
+      const auto directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
+      if (directory.empty()) {return;}
+      std::ofstream out(directory + "/ours_endgame_progress_observations.jsonl", std::ios::app);
+      out << record << '\n'; out.flush();
+      if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_PROGRESS_EVIDENCE_WRITE_FAILED");}
+    };
   callbacks.on_exploration_complete = [this]() {
       if (!episode_frontier_exhausted_published_) {
         if (this->publishEpisodeBoundaryEvent("FRONTIER_EXHAUSTED")) {
