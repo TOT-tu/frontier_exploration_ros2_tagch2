@@ -9,6 +9,7 @@ struct Fixture {
  int64_t now{1000000000LL}; int decisions{0}, stops{0}, natural{0}, returned{0};
  geometry_msgs::msg::Pose pose; nav_msgs::msg::OccupancyGrid grid, costs;
  FrontierSequence candidates; std::vector<GoalDispatchRequest> dispatches;
+ std::vector<FrontierDecisionBatchObservation> batches;
  std::vector<std::string> evaluations;
  std::unique_ptr<FrontierExplorerCore> core;
  Fixture(std::string mode="active", std::string strategy="two_stage_ours", std::string decision="tag_ch2_refinement") {
@@ -28,6 +29,7 @@ struct Fixture {
   cb.get_current_pose=[this](){return std::optional<geometry_msgs::msg::Pose>(pose);};
   cb.get_current_pose_metadata=[this](){return std::optional<FrontierRobotPoseMetadata>(
     FrontierRobotPoseMetadata{"map",now,"synthetic timestamped TF input"});};
+  cb.publish_candidate_batch=[this](const FrontierDecisionBatchObservation & b){batches.push_back(b);};
   cb.request_tag_ch2_decision=[this](uint64_t,const auto &,const auto & seq){
     ++decisions; EXPECT_EQ(seq.size(),candidates.size());
     EXPECT_EQ(seq.front().goal_point,candidates.front().goal_point); return true;};
@@ -57,7 +59,10 @@ struct Fixture {
 };
 TEST(OursEndgame,T1OffPreservesSelection) {Fixture f("off"); f.history(); f.run(); EXPECT_EQ(f.decisions,1); EXPECT_EQ(f.stops,0); EXPECT_TRUE(f.evaluations.empty());}
 TEST(OursEndgame,T2ShadowOnlyObserves) {Fixture f("shadow"); f.history(); f.run(); f.expect_condition("eligible",true); EXPECT_EQ(f.decisions,1); EXPECT_EQ(f.stops,0); EXPECT_TRUE(f.dispatches.empty());}
-TEST(OursEndgame,T3LowGainStopsBeforeSelection) {Fixture f; f.history(); f.run(); f.expect_condition("eligible",true); EXPECT_EQ(f.stops,1); EXPECT_EQ(f.natural,0); EXPECT_EQ(f.decisions,0); ASSERT_EQ(f.dispatches.size(),1U); EXPECT_EQ(f.dispatches[0].goal_kind,"return_to_start");}
+TEST(OursEndgame,T3LowGainStopsBeforeSelection) {Fixture f; f.history(); f.run(); f.expect_condition("eligible",true); EXPECT_EQ(f.stops,1); EXPECT_EQ(f.natural,0); EXPECT_EQ(f.decisions,0); ASSERT_EQ(f.dispatches.size(),1U); EXPECT_EQ(f.dispatches[0].goal_kind,"return_to_start");
+ ASSERT_EQ(f.batches.size(),1U); EXPECT_EQ(f.batches[0].batch_id,1U); EXPECT_EQ(f.batches[0].session_id,"endgame-test");
+ ASSERT_EQ(f.batches[0].candidates.size(),1U); EXPECT_EQ(f.batches[0].candidates[0].candidate.goal_point,f.candidates[0].goal_point);
+ EXPECT_NE(f.evaluations[0].find("\"candidate_batch_id\":1"),std::string::npos); }
 TEST(OursEndgame,T4SmallDoorLargeUnknownRoom) {Fixture f; for(int y=45;y<85;++y) {for(int x=120;x<150;++x) {f.grid.data[y*160+x]=-1;}} f.history(); f.run(); f.expect_condition("A",true); f.expect_condition("B",true); f.expect_condition("C",true); f.expect_condition("D",true); f.expect_condition("E",false); EXPECT_EQ(f.decisions,1); EXPECT_EQ(f.stops,0); EXPECT_NE(f.evaluations.back().find("LARGE_UNKNOWN_COMPONENT"),std::string::npos);}
 TEST(OursEndgame,T5InsufficientHistoryOrMotionContinues) {for(bool move:{true,false}) {Fixture f; f.history(move?2:34,move); f.run(); f.expect_condition("D",false); EXPECT_EQ(f.stops,0); EXPECT_EQ(f.decisions,1); EXPECT_NE(f.evaluations.back().find("ENDGAME_EVIDENCE_INSUFFICIENT"),std::string::npos);}}
 TEST(OursEndgame,MissingOrStalePoseMetadataCannotGrantProgress) {

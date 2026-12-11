@@ -113,6 +113,24 @@ std::string json_escape(const std::string & value)
   return escaped;
 }
 
+bool persist_endgame_map(const std::string & destination, const nav_msgs::msg::OccupancyGrid & msg)
+{
+    std::ofstream out(destination + ".tmp");
+    out << std::setprecision(12) << "{\"frame_id\":\"" << json_escape(msg.header.frame_id)
+      << "\",\"stamp_ns\":" << rclcpp::Time(msg.header.stamp).nanoseconds()
+      << ",\"width\":" << msg.info.width << ",\"height\":" << msg.info.height
+      << ",\"resolution\":" << msg.info.resolution
+      << ",\"origin_x\":" << msg.info.origin.position.x
+      << ",\"origin_y\":" << msg.info.origin.position.y
+      << ",\"origin_qx\":" << msg.info.origin.orientation.x
+      << ",\"origin_qy\":" << msg.info.origin.orientation.y
+      << ",\"origin_qz\":" << msg.info.origin.orientation.z
+      << ",\"origin_qw\":" << msg.info.origin.orientation.w << ",\"data\":[";
+    for (size_t i=0; i<msg.data.size(); ++i) {if(i) {out << ',';} out << int(msg.data[i]);}
+    out << "]}\n"; out.close();
+    return bool(out) && std::rename((destination + ".tmp").c_str(), destination.c_str()) == 0;
+}
+
 bool valid_goal_uuid(const std::string & value)
 {
   if (value.size() != 32U) {
@@ -547,6 +565,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   callbacks.on_endgame_evaluation = [this](const std::string & record) {
       const auto directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
       if (!directory.empty()) {
+        if (core_ && core_->map && !persist_endgame_map(directory + "/ours_endgame_map_" +
+          std::to_string(core_->map_generation) + ".json", core_->map->map())) {
+          RCLCPP_ERROR(this->get_logger(), "ENDGAME_FROZEN_MAP_EVIDENCE_WRITE_FAILED");
+        }
         std::ofstream out(directory + "/ours_endgame_evaluations.jsonl", std::ios::app);
         out << record << '\n'; out.flush();
         if (!out) {RCLCPP_ERROR(this->get_logger(), "ENDGAME_EVIDENCE_WRITE_FAILED");}
@@ -1387,20 +1409,7 @@ void FrontierExplorerNode::occupancyGridCallback(const nav_msgs::msg::OccupancyG
   const auto endgame_directory = this->get_parameter("ours_endgame_evidence_directory").as_string();
   if (params_.ours_endgame_policy_mode != "off" && !endgame_directory.empty()) {
     const auto destination = endgame_directory + "/ours_endgame_last_occupancy.json";
-    std::ofstream out(destination + ".tmp");
-    out << std::setprecision(12) << "{\"frame_id\":\"" << json_escape(msg->header.frame_id)
-      << "\",\"stamp_ns\":" << rclcpp::Time(msg->header.stamp).nanoseconds()
-      << ",\"width\":" << msg->info.width << ",\"height\":" << msg->info.height
-      << ",\"resolution\":" << msg->info.resolution
-      << ",\"origin_x\":" << msg->info.origin.position.x
-      << ",\"origin_y\":" << msg->info.origin.position.y
-      << ",\"origin_qx\":" << msg->info.origin.orientation.x
-      << ",\"origin_qy\":" << msg->info.origin.orientation.y
-      << ",\"origin_qz\":" << msg->info.origin.orientation.z
-      << ",\"origin_qw\":" << msg->info.origin.orientation.w << ",\"data\":[";
-    for (size_t i=0; i<msg->data.size(); ++i) {if(i) {out << ',';} out << int(msg->data[i]);}
-    out << "]}\n"; out.close();
-    if (!out || std::rename((destination + ".tmp").c_str(), destination.c_str()) != 0) {
+    if (!persist_endgame_map(destination, *msg)) {
       RCLCPP_ERROR(this->get_logger(), "ENDGAME_MAP_EVIDENCE_WRITE_FAILED");
     }
   }

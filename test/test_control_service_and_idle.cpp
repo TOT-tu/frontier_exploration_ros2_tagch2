@@ -24,6 +24,8 @@ limitations under the License.
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <std_msgs/msg/string.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <chrono>
 #include <algorithm>
 #include <iomanip>
@@ -159,6 +161,12 @@ public:
   }
 
   static void emit_ours_boundary(FrontierExplorerNode & node) {
+    nav_msgs::msg::OccupancyGrid grid;
+    grid.header.frame_id="map"; grid.header.stamp.sec=10;
+    grid.info.width=2; grid.info.height=2; grid.info.resolution=0.1;
+    grid.info.origin.orientation.w=1; grid.data={-1,0,100,0};
+    node.core_->map=OccupancyGrid2d(grid);
+    node.core_->callbacks.on_endgame_evaluation("{\"map_stamp_ns\":10000000000}");
     node.core_->callbacks.on_ours_satisficing_stop();
   }
 
@@ -1212,8 +1220,12 @@ TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
   auto sub = helper_node_->create_subscription<std_msgs::msg::String>(
     "/explore/episode_boundary_event", rclcpp::QoS(10).reliable().transient_local(),
     [&records](const std_msgs::msg::String & msg) {records.push_back(msg.data);});
+  const auto evidence = std::filesystem::temp_directory_path() /
+    ("ours-endgame-routing-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directory(evidence);
   rclcpp::NodeOptions options;
   options.parameter_overrides({rclcpp::Parameter("autostart", false),
+    rclcpp::Parameter("ours_endgame_evidence_directory", evidence.string()),
     rclcpp::Parameter("episode_boundary_observation_enabled", true),
     rclcpp::Parameter("episode_boundary_episode_id", "endgame-routing")});
   node_ = std::make_shared<FrontierExplorerNode>(options); executor_->add_node(node_);
@@ -1223,6 +1235,12 @@ TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
   ASSERT_EQ(records.size(), 1U);
   EXPECT_NE(records[0].find("OURS_SATISFICING_STOP"), std::string::npos);
   EXPECT_EQ(records[0].find("FRONTIER_EXHAUSTED"), std::string::npos);
+  std::ifstream map_file(evidence / "ours_endgame_map_0.json");
+  std::string content((std::istreambuf_iterator<char>(map_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(content.find("\"stamp_ns\":10000000000"),std::string::npos);
+  EXPECT_NE(content.find("\"data\":[-1,0,100,0]"),std::string::npos);
+  EXPECT_TRUE(std::filesystem::is_regular_file(evidence / "ours_endgame_evaluations.jsonl"));
+  std::filesystem::remove_all(evidence);
 }
 
 TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNavigationTerminal)

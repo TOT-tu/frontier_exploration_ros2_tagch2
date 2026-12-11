@@ -199,7 +199,12 @@ bool FrontierExplorerCore::evaluate_ours_endgame(
     if (k) {cs << ',';}
     cs << "{\"source_index\":" << k << ",\"size_cells\":" << f.size
        << ",\"x\":" << target.first << ",\"y\":" << target.second
-       << ",\"center_cell_x\":" << f.center_cell.first << ",\"center_cell_y\":" << f.center_cell.second
+       << ",\"visible_reveal_bounds\":";
+    if (f.visible_reveal_bounds) {
+      const auto b = *f.visible_reveal_bounds;
+      cs << '[' << b.min_x << ',' << b.min_y << ',' << b.max_x << ',' << b.max_y << ']';
+    } else {cs << "null";}
+    cs << ",\"center_cell_x\":" << f.center_cell.first << ",\"center_cell_y\":" << f.center_cell.second
        << ",\"centroid_x\":" << f.centroid.first << ",\"centroid_y\":" << f.centroid.second
        << ",\"euclidean_distance_m\":" << distance << ",\"planner_cost_status\":\"NOT_AVAILABLE\""
        << ",\"global_endpoint_cost\":" << (endpoint ? std::to_string(*endpoint) : "null")
@@ -218,6 +223,7 @@ bool FrontierExplorerCore::evaluate_ours_endgame(
     << ",\"candidate_batch_id\":" << (candidate_export_next_batch_id - 1)
     << ",\"prospective_decision_id\":" << (tag_ch2_decision_sequence_ + 1)
     << ",\"sim_time_ns\":" << callbacks.now_ns() << ",\"map_generation\":" << map_generation
+    << ",\"frozen_map_file\":\"ours_endgame_map_" << map_generation << ".json\""
     << ",\"map_stamp_ns\":" << (map ? stamp(map->map()) : 0)
     << ",\"costmap_generation\":" << costmap_generation
     << ",\"costmap_stamp_ns\":" << (costmap ? stamp(costmap->map()) : 0)
