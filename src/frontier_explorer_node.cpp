@@ -1743,6 +1743,32 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     "FALLBACK_SELECTED" : "NO_VALID_DECISION";
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
+    const bool full_plancost = params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
+    const bool unusable_partial_matrix =
+      message->reason.rfind("PARTIAL_MATRIX_UNUSABLE:", 0U) == 0U;
+    if (full_plancost && unusable_partial_matrix && !message->baseline_fallback &&
+      core_->tag_ch2_baseline_fallback_available()) {
+      // A partial full-matrix result that cannot support an exact-K sequence
+      // gets one explicit, separately audited baseline request. The fallback
+      // still passes the normal live map/goal/endpoint gates in the core.
+      core_->request_tag_ch2_baseline_fallback();
+      core_->set_tag_ch2_recovery_waiting(true);
+      RCLCPP_WARN(this->get_logger(),
+        "FULL_PLANCOST partial matrix unusable; requesting explicit BASELINE_FALLBACK");
+      publishTagCh2DecisionCancel(
+        msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message->reason);
+      core_->cancel_tag_ch2_decision("PARTIAL_MATRIX_BASELINE_FALLBACK: " + message->reason);
+      if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+      tag_ch2_recovery_timer_ = this->create_wall_timer(
+        std::chrono::milliseconds(200), [this]() {
+          if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+          if (core_ && runtime_state_ == RuntimeState::RUNNING) {
+            core_->set_tag_ch2_recovery_waiting(false);
+            core_->try_send_next_goal();
+          }
+        });
+      return;
+    }
     if (message->baseline_fallback) {
       core_->record_tag_ch2_nonrefresh_failure();
       core_->cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");

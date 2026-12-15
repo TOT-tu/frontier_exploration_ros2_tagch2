@@ -803,7 +803,8 @@ protected:
     bool control_service_enabled = true,
     const std::string & decision_mode = "original_mrtsp",
     bool baseline_fallback_enabled = false,
-    bool legacy_decision_path_enabled = false)
+    bool legacy_decision_path_enabled = false,
+    const std::string & selection_strategy = "two_stage_ours")
   {
     rclcpp::NodeOptions options;
     options.parameter_overrides({
@@ -812,6 +813,7 @@ protected:
       rclcpp::Parameter("completion_event_enabled", false),
       rclcpp::Parameter("frontier_suppression_enabled", false),
       rclcpp::Parameter("tag_ch2_decision_mode", decision_mode),
+      rclcpp::Parameter("tag_ch2_selection_strategy", selection_strategy),
       rclcpp::Parameter("tag_ch2_baseline_fallback_enabled", baseline_fallback_enabled),
       rclcpp::Parameter("tag_ch2_legacy_decision_path_enabled", legacy_decision_path_enabled),
     });
@@ -960,6 +962,22 @@ TEST_F(FrontierControlNodeTests, RecoveryDoesNotImplicitlySelectBaselineMode)
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::exploration_enabled(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
 
+}
+
+TEST_F(FrontierControlNodeTests, FullPlanCostUnusablePartialRequestsExplicitBaselineFallback)
+{
+  create_node(false, true, "tag_ch2_refinement", true, false,
+    "FULL_PLANCOST_DA_DIRECTION_V1");
+  const auto batch = make_tag_ch2_batch();
+  FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
+    *node_, batch, 33U, make_frontier(2.0, 3.0, 10));
+  auto unusable = make_tag_ch2_result(
+    msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 33U);
+  unusable.reason = "PARTIAL_MATRIX_UNUSABLE:NO_EXACT_K_SEQUENCE";
+  FrontierExplorerNodeTestAccess::receive(*node_, unusable);
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+  EXPECT_TRUE(FrontierExplorerNodeTestAccess::recovery_waiting(*node_));
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 0U);
 }
 
 TEST_F(FrontierControlNodeTests, InputRefreshDoesNotSelectBaselineRequestMode)
