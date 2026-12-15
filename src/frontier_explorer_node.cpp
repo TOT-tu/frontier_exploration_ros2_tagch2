@@ -400,10 +400,12 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     params_.tag_ch2_decision_mode != "tag_ch2_refinement") {
     throw std::invalid_argument("tag_ch2_decision_mode must be original_mrtsp or tag_ch2_refinement");
   }
+  const bool full_plancost_strategy =
+    params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0) == 0;
   if (params_.tag_ch2_selection_strategy != "heuristic_dp" &&
-    params_.tag_ch2_selection_strategy != "two_stage_ours") {
+    params_.tag_ch2_selection_strategy != "two_stage_ours" && !full_plancost_strategy) {
     throw std::invalid_argument(
-      "tag_ch2_selection_strategy must be heuristic_dp or two_stage_ours");
+      "tag_ch2_selection_strategy must be heuristic_dp, two_stage_ours, or FULL_PLANCOST_* ");
   }
   params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
     make_candidate_export_session_id() : "DISABLED";
@@ -553,6 +555,9 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   if (params_.tag_ch2_decision_mode == "tag_ch2_refinement") {
     if (params_.tag_ch2_selection_strategy == "heuristic_dp") {
       params_.tag_ch2_selection_policy = std::make_shared<HeuristicDpPolicy>(
+        callbacks.request_tag_ch2_decision);
+    } else if (full_plancost_strategy) {
+      params_.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
         callbacks.request_tag_ch2_decision);
     } else {
       params_.tag_ch2_selection_policy = std::make_shared<RiskSensitiveRefinementPolicy>(

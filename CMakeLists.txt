@@ -77,6 +77,7 @@ rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typ
 target_link_libraries(${PROJECT_NAME}_node
   ${cpp_typesupport_target}
 )
+target_link_options(${PROJECT_NAME}_node PRIVATE -Wl,--no-as-needed)
 set(FRONTIER_EXPLORATION_SOURCE_REVISION_OVERRIDE "" CACHE STRING
   "Explicit Git revision embedded in the Explorer deployment identity")
 if(FRONTIER_EXPLORATION_SOURCE_REVISION_OVERRIDE)

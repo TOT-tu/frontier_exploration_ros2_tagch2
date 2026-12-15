@@ -38,7 +38,8 @@ FrontierExplorerCore::FrontierExplorerCore(
   }
   if (params.ours_endgame_policy_mode != "off" &&
     (params.tag_ch2_decision_mode != "tag_ch2_refinement" ||
-    params.tag_ch2_selection_strategy != "two_stage_ours")) {
+    (params.tag_ch2_selection_strategy != "two_stage_ours" &&
+    params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0) != 0))) {
     throw std::invalid_argument("OURS_ENDGAME_OURS_ONLY");
   }
   if (params.ours_endgame_max_candidates < 1 || params.ours_endgame_max_flood_cells < 1 ||

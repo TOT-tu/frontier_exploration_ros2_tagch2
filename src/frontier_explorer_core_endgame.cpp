@@ -239,7 +239,8 @@ bool FrontierExplorerCore::evaluate_ours_endgame(
   if (params.ours_endgame_policy_mode == "off") {return false;}
   // Recheck identity and transport state at the final intervention boundary.
   if (params.tag_ch2_decision_mode != "tag_ch2_refinement" ||
-    params.tag_ch2_selection_strategy != "two_stage_ours" || goal_in_progress ||
+    (params.tag_ch2_selection_strategy != "two_stage_ours" &&
+    params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0) != 0) || goal_in_progress ||
     cancel_request_in_progress || ours_endgame_action_uncertain_ ||
     goal_state != GoalLifecycleState::IDLE || goal_handle ||
     tag_ch2_waiting_decision_ || tag_ch2_recovery_waiting_) {return false;}
