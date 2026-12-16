@@ -8,6 +8,13 @@ uint8 REASON_PARTIAL_MATRIX_UNUSABLE=1
 uint8 REASON_CURRENCY_INPUT_REFRESH=2
 uint8 REASON_QUERY_CLEANUP_UNCONFIRMED=3
 uint8 REASON_BASELINE_FALLBACK_FAILURE=4
+uint8 FULL_STATUS_UNSPECIFIED=0
+uint8 FULL_STATUS_DECISION_SELECTED=1
+uint8 FULL_STATUS_MAP_REBUILD_REQUIRED=2
+uint8 FULL_STATUS_PLANNER_TEMPORARY_FAILURE=3
+uint8 FULL_STATUS_PARTIAL_MATRIX_UNUSABLE=4
+uint8 FULL_STATUS_NO_SAFE_TARGET=5
+uint8 FULL_STATUS_SAFETY_BLOCKED=6
 string session_id
 uint64 decision_id
 uint64 batch_id
@@ -27,3 +34,4 @@ string baseline_rejection_reason
 bool recoverable_raw_cost_change
 bool lightweight_noncertified_estimate
 uint8 decision_reason_code
+uint8 full_plancost_status

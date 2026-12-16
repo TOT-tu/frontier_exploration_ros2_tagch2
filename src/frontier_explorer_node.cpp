@@ -247,7 +247,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("episode_boundary_event_topic", "/explore/episode_boundary_event");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
-  this->declare_parameter<std::string>("tag_ch2_selection_strategy", "two_stage_ours");
+  this->declare_parameter<std::string>("tag_ch2_selection_strategy", "FULL_PLANCOST_DA_DIRECTION_V1");
   this->declare_parameter<std::string>("ours_endgame_policy_mode", "off");
   this->declare_parameter<std::string>("ours_endgame_evidence_directory", "");
   this->declare_parameter<int>("ours_endgame_max_candidates", 2);
@@ -402,10 +402,9 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   }
   const bool full_plancost_strategy =
     params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0) == 0;
-  if (params_.tag_ch2_selection_strategy != "heuristic_dp" &&
-    params_.tag_ch2_selection_strategy != "two_stage_ours" && !full_plancost_strategy) {
+  if (!full_plancost_strategy && params_.tag_ch2_selection_strategy != "original_mrtsp") {
     throw std::invalid_argument(
-      "tag_ch2_selection_strategy must be heuristic_dp, two_stage_ours, or FULL_PLANCOST_* ");
+      "tag_ch2_selection_strategy must be original_mrtsp or FULL_PLANCOST_* ");
   }
   params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
     make_candidate_export_session_id() : "DISABLED";
@@ -1744,6 +1743,16 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
     const bool full_plancost = params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
+    const bool typed_map_rebuild = full_plancost &&
+      message->full_plancost_status == msg::TagCh2DecisionResult::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    const bool typed_safety_blocked = full_plancost &&
+      message->full_plancost_status == msg::TagCh2DecisionResult::FULL_STATUS_SAFETY_BLOCKED;
+    if (typed_safety_blocked) {
+      RCLCPP_ERROR(get_logger(),
+        "FULL_PLANCOST typed SAFETY_BLOCKED; stopping without recovery-text reinterpretation");
+      core_->stop_exploration_session("SAFETY_BLOCKED");
+      return;
+    }
     const bool typed_unusable_partial_matrix =
       message->decision_reason_code == msg::TagCh2DecisionResult::REASON_PARTIAL_MATRIX_UNUSABLE;
     // Keep the legacy text prefix only as a backwards-compatible path for
@@ -1786,9 +1795,9 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     // stage/reason text is diagnostic and cannot grant recovery by itself.
     const bool input_refresh_reason_code =
       message->decision_reason_code == msg::TagCh2DecisionResult::REASON_CURRENCY_INPUT_REFRESH;
-    const bool input_refresh = message->recoverable_raw_cost_change &&
+    const bool input_refresh = typed_map_rebuild || (message->recoverable_raw_cost_change &&
       (input_refresh_reason_code ||
-      (restart_required || input_refresh_result_reason(message->reason)));
+      (restart_required || input_refresh_result_reason(message->reason))));
     if (!input_refresh) {
       core_->record_tag_ch2_nonrefresh_failure();
       publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
