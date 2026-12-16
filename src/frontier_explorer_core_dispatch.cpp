@@ -773,11 +773,17 @@ void FrontierExplorerCore::handle_tag_ch2_decision_result(
 
 void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
 {
-  if (!tag_ch2_waiting_decision_) {return;}
+  const auto cancelled_id = tag_ch2_active_decision_id_;
+  if (!tag_ch2_waiting_decision_ && cancelled_id == 0U) {return;}
   tag_ch2_waiting_decision_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_pending_robot_pose_.reset();
+  if (params.tag_ch2_selection_policy && cancelled_id != 0U) {
+    SelectionIdentity cancel_id;
+    cancel_id.request_id = cancelled_id;
+    params.tag_ch2_selection_policy->cancel_selection(cancel_id);
+  }
   // Cancellation is not a new navigation opportunity; retain the local
   // attempt count across changing decision/batch identities.
   callbacks.log_warn("TAG_CH2 decision cancelled: " + reason);
@@ -800,10 +806,16 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   tag_ch2_waiting_decision_ = false;
   tag_ch2_recovery_waiting_ = false;
   tag_ch2_preemption_pending_ = false;
+  const auto cancelled_id = tag_ch2_active_decision_id_;
   tag_ch2_last_exported_batch_id_ = 0U;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_pending_robot_pose_.reset();
+  if (params.tag_ch2_selection_policy && cancelled_id != 0U) {
+    SelectionIdentity cancel_id;
+    cancel_id.request_id = cancelled_id;
+    params.tag_ch2_selection_policy->cancel_selection(cancel_id);
+  }
   tag_ch2_decision_attempt_count_ = 0U;
   tag_ch2_input_refresh_failure_count_ = 0U;
   tag_ch2_nonrefresh_failure_count_ = 0U;

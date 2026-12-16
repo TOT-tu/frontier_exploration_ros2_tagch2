@@ -313,16 +313,35 @@ TEST(TagCh2V61ExplorerAcceptance, D01_To_D14_IdentityAndTypedRouting)
     EXPECT_EQ(h.core->tag_ch2_recovery_failure_count(), 1U);
   }
 
-  // D14: Cross-pool check: old candidate pool vs new batch cannot cross-reference
+  // D14: Cross-pool check with IDENTICAL batch_id: pending frontier pool differs from active_batch
   {
     ExplorerHarness h;
     h.core->try_send_next_goal();
+    const auto orig_dec_id = h.decision_ids.back();
     auto msg = h.make_ok_result(0U);
-    BatchMsg newer_batch = *h.latest_batch;
-    newer_batch.batch_id += 10U;
-    h.latest_batch = newer_batch;
-    h.deliver(msg);  // old batch_id != newer_batch.batch_id -> rejected
+    // Keep exact same batch_id, decision_id, and session_id so earlier checks pass,
+    // but alter the active batch's candidate cell/goal so cross-pool check must reject it!
+    BatchMsg tampered_pool = *h.latest_batch;
+    tampered_pool.candidates.at(msg.selected_source_index).center_cell_x += 10;
+    tampered_pool.candidates.at(msg.selected_source_index).goal_point.x += 5.0;
+    msg.selected_goal.pose.position = tampered_pool.candidates.at(msg.selected_source_index).goal_point;
+    h.core->handle_tag_ch2_decision_result(
+      msg, tampered_pool, h.expected_source_indices, false);
     EXPECT_TRUE(h.dispatches.empty());
+    // Also verify R05: TagCh2SelectionPolicy::complete_selection rejects stale request after cancellation!
+    EXPECT_FALSE(h.core->params.tag_ch2_selection_policy->complete_selection(
+      orig_dec_id, 0U, "ONLINE_SELECTED", "late", msg.selected_goal, 0U));
+  }
+
+  // R05: Policy pending_ is evicted on Stop and Reset as well
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    const auto d1 = h.decision_ids.back();
+    auto msg = h.make_ok_result(0U);
+    h.core->stop_exploration_session("STOP_CHECK_POLICY");
+    EXPECT_FALSE(h.core->params.tag_ch2_selection_policy->complete_selection(
+      d1, 0U, "ONLINE_SELECTED", "late_after_stop", msg.selected_goal, 0U));
   }
 }
 
@@ -508,19 +527,29 @@ TEST(TagCh2V61ExplorerAcceptance, E01_To_E12_RecoveryStopAndIsolation)
     EXPECT_EQ(h.decision_ids.size(), 2U);
   }
 
-  // E12: Unconfirmed previous NavigateToPose action forbids new decision or new action
+  // E12: Unconfirmed previous NavigateToPose action triggered via real cancel lifecycle forbids new decision or action
   {
     ExplorerHarness h;
     h.core->try_send_next_goal();
     h.deliver(h.make_ok_result(0U));
     ASSERT_EQ(h.dispatches.size(), 1U);
     const int d1 = h.dispatches.front().dispatch_id;
-    h.core->goal_response_callback(d1, std::make_shared<FakeGoalHandle>(), true, "");
-    h.core->cancel_request_in_progress = true;
+    auto gh = std::make_shared<FakeGoalHandle>();
+    h.core->goal_response_callback(d1, gh, true, "");
+    h.core->request_active_goal_cancel("REAL_CANCEL_TEST");
+    ASSERT_EQ(gh->cancel_calls, 1);
+    ASSERT_TRUE(static_cast<bool>(gh->pending_cancel));
+    // Cancel request sent, cancel callback accepted, BUT terminal goal result has NOT arrived yet -> still unconfirmed!
+    gh->pending_cancel(true, "cancel_accepted_awaiting_terminal");
+    EXPECT_FALSE(h.core->ready_for_shutdown());
     const auto dec_before = h.decision_ids.size();
     h.core->try_send_next_goal();
     EXPECT_EQ(h.decision_ids.size(), dec_before);
     EXPECT_EQ(h.dispatches.size(), 1U);
+    // Once terminal CANCELED arrives, action settles and next decision is allowed.
+    h.core->get_result_callback(d1, action_msgs::msg::GoalStatus::STATUS_CANCELED, 0, "canceled");
+    EXPECT_TRUE(h.core->ready_for_shutdown());
+    EXPECT_EQ(h.core->goal_state, GoalLifecycleState::IDLE);
   }
 }
 
