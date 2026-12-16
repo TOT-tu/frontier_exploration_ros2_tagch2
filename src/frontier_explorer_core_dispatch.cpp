@@ -37,6 +37,9 @@ std::string stop_reason_category(const std::string & reason)
   if (reason.rfind("EXPLORATION_RECOVERY_EXHAUSTED:", 0U) == 0U) {
     return "RECOVERY_BUDGET_EXHAUSTED";
   }
+  if (reason == "PLANNER_RESOURCE_EXHAUSTED") {
+    return "GLOBAL_BUDGET_EXHAUSTED";
+  }
   if (reason == "BASELINE_FALLBACK_FAILED") {
     return "BASELINE_FALLBACK_FAILURE";
   }
@@ -128,9 +131,11 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
-  if (goal_in_progress || tag_ch2_waiting_decision_ || tag_ch2_recovery_waiting_ ||
+  if (goal_in_progress || cancel_request_in_progress ||
+    goal_state != GoalLifecycleState::IDLE || ours_endgame_action_uncertain_ ||
+    tag_ch2_waiting_decision_ || tag_ch2_recovery_waiting_ ||
     !map.has_value() || !costmap.has_value()) {
-    // Cannot dispatch a new goal while one is active, or before required maps arrive.
+    // Cannot dispatch a new goal while one is active, canceling, uncertain, or before required maps arrive.
     return;
   }
 
@@ -339,8 +344,8 @@ void FrontierExplorerCore::try_send_next_goal()
       ++tag_ch2_navigation_opportunity_id_;
       tag_ch2_decision_attempt_count_ = 0U;
     }
-    const bool baseline_fallback = params.tag_ch2_baseline_fallback_enabled &&
-      tag_ch2_baseline_fallback_pending_;
+    const bool baseline_fallback = !is_full_plancost_strategy() &&
+      params.tag_ch2_baseline_fallback_enabled && tag_ch2_baseline_fallback_pending_;
     std::string recovery_limit_reason;
     const bool input_refresh_exhausted =
       tag_ch2_input_refresh_failure_count_ > 0U &&
@@ -363,7 +368,9 @@ void FrontierExplorerCore::try_send_next_goal()
       FrontierSelectionContext selection_context;
       selection_context.identity.session_id = params.tag_ch2_candidate_export_session_id;
       selection_context.identity.navigation_opportunity_id = tag_ch2_navigation_opportunity_id_;
-      selection_context.identity.candidate_batch_id = candidate_export_next_batch_id;
+      selection_context.identity.candidate_batch_id =
+        tag_ch2_last_exported_batch_id_ != 0U ?
+        tag_ch2_last_exported_batch_id_ : candidate_export_next_batch_id;
       selection_context.identity.decision_attempt_id = tag_ch2_decision_attempt_count_ + 1U;
       selection_context.identity.snapshot_generation = static_cast<std::uint64_t>(std::max({
           1, selection_snapshot.map_generation, selection_snapshot.decision_map_generation,
@@ -433,6 +440,11 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   std::uint32_t selected_source_index)
 {
   const bool baseline_result = status == "FALLBACK_SELECTED";
+  if (is_full_plancost_strategy() && baseline_result) {
+    callbacks.log_error("Rejected FALLBACK_SELECTED under FULL_PLANCOST_* strategy");
+    stop_exploration_session("SAFETY_BLOCKED_BASELINE_FALLBACK_FORBIDDEN_IN_FULL_PLANCOST");
+    return false;
+  }
   if (baseline_result &&
     (!std::isfinite(goal_pose.pose.position.x) || !std::isfinite(goal_pose.pose.position.y) ||
     goal_pose.header.frame_id.empty() || !map.has_value() || !costmap.has_value())) {
@@ -453,8 +465,9 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
       return false;
     }
   }
-  if (!tag_ch2_waiting_decision_ || decision_id == 0U ||
+  if (!tag_ch2_waiting_decision_ || tag_ch2_recovery_waiting_ || decision_id == 0U ||
     decision_id != tag_ch2_active_decision_id_ || !exploration_enabled || goal_in_progress ||
+    cancel_request_in_progress || goal_state != GoalLifecycleState::IDLE ||
     sequence_index >= tag_ch2_pending_frontier_sequence_.size() ||
     (status != "ONLINE_SELECTED" && status != "FALLBACK_SELECTED"))
   {
@@ -487,6 +500,8 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
     sequence_index,
     selected_source_index};
   tag_ch2_waiting_decision_ = false;
+  tag_ch2_recovery_waiting_ = false;
+  tag_ch2_preemption_pending_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   active_selection_request_id_ = 0U;
@@ -519,6 +534,243 @@ bool FrontierExplorerCore::send_selected_frontier_goal(
     "Sending TAG_CH2 unified frontier goal (" + status + "): " + reason);
 }
 
+void FrontierExplorerCore::handle_tag_ch2_decision_result(
+  const msg::TagCh2DecisionResult & message,
+  const std::optional<msg::TagCh2FrontierBatch> & active_batch,
+  const std::vector<std::uint32_t> & expected_source_indices,
+  bool legacy_decision_path_enabled)
+{
+  const bool full_plancost = is_full_plancost_strategy();
+  if (!exploration_enabled || !tag_ch2_waiting_decision_ || !active_batch ||
+    message.decision_id == 0U || message.session_id != active_batch->session_id ||
+    message.batch_id != active_batch->batch_id ||
+    message.decision_id != tag_ch2_active_decision_id_)
+  {
+    if (callbacks.log_warn) {
+      callbacks.log_warn("Ignoring TAG_CH2 result with stale or inactive request identity");
+    }
+    return;
+  }
+  if (!message.query_cleanup_confirmed) {
+    if (callbacks.log_error) {
+      callbacks.log_error(
+        "TAG_CH2 result for current request has unconfirmed query cleanup; entering SAFETY_BLOCKED");
+    }
+    stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
+    return;
+  }
+  if (message.lightweight_noncertified_estimate && callbacks.log_info) {
+    callbacks.log_info(
+      "LIGHTWEIGHT_NONCERTIFIED_ESTIMATE decision=" + std::to_string(message.decision_id) +
+      " matrix=" + std::to_string(message.matrix_revision) + " cleanup=confirmed");
+  }
+
+  const auto enter_recovery_wait = [this](const std::string & cancel_detail) {
+      tag_ch2_recovery_waiting_ = true;
+      if (callbacks.publish_tag_ch2_decision_cancel) {
+        callbacks.publish_tag_ch2_decision_cancel(
+          msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, cancel_detail);
+      }
+      cancel_tag_ch2_decision(cancel_detail);
+      frontier_snapshot.reset();
+      if (callbacks.invalidate_tag_ch2_exported_batch) {
+        callbacks.invalidate_tag_ch2_exported_batch();
+      }
+      if (callbacks.schedule_tag_ch2_recovery_timer) {
+        callbacks.schedule_tag_ch2_recovery_timer(std::chrono::milliseconds(200));
+      }
+    };
+
+  if (full_plancost) {
+    if (message.baseline_fallback ||
+      message.status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED)
+    {
+      record_tag_ch2_nonrefresh_failure();
+      if (callbacks.log_error) {
+        callbacks.log_error("FULL_PLANCOST forbids baseline fallback; stopping exploration session");
+      }
+      stop_exploration_session("SAFETY_BLOCKED_BASELINE_FALLBACK_FORBIDDEN_IN_FULL_PLANCOST");
+      return;
+    }
+
+    switch (message.full_plancost_status) {
+      case msg::TagCh2DecisionResult::FULL_STATUS_SAFETY_BLOCKED:
+        if (callbacks.log_error) {
+          callbacks.log_error(
+            "FULL_PLANCOST typed SAFETY_BLOCKED; stopping without recovery-text reinterpretation");
+        }
+        stop_exploration_session("SAFETY_BLOCKED");
+        return;
+
+      case msg::TagCh2DecisionResult::FULL_STATUS_RESOURCE_EXHAUSTED:
+        if (callbacks.log_warn) {
+          callbacks.log_warn("FULL_PLANCOST typed RESOURCE_EXHAUSTED; stopping exploration session");
+        }
+        stop_exploration_session("PLANNER_RESOURCE_EXHAUSTED");
+        return;
+
+      case msg::TagCh2DecisionResult::FULL_STATUS_MAP_REBUILD_REQUIRED:
+      {
+        record_tag_ch2_input_refresh_failure();
+        std::string limit_reason;
+        if (tag_ch2_input_refresh_budget_exhausted(&limit_reason)) {
+          if (callbacks.publish_tag_ch2_decision_cancel) {
+            callbacks.publish_tag_ch2_decision_cancel(
+              msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message.reason);
+          }
+          cancel_tag_ch2_decision(message.reason);
+          stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + limit_reason);
+          return;
+        }
+        enter_recovery_wait("MAP_REBUILD_REQUIRED: " + message.reason);
+        return;
+      }
+
+      case msg::TagCh2DecisionResult::FULL_STATUS_PLANNER_TEMPORARY_FAILURE:
+      case msg::TagCh2DecisionResult::FULL_STATUS_PARTIAL_MATRIX_UNUSABLE:
+      case msg::TagCh2DecisionResult::FULL_STATUS_NO_SAFE_TARGET:
+        record_tag_ch2_nonrefresh_failure();
+        if (tag_ch2_nonrefresh_failure_count_ >= 2U) {
+          if (callbacks.publish_tag_ch2_decision_cancel) {
+            callbacks.publish_tag_ch2_decision_cancel(
+              msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message.reason);
+          }
+          cancel_tag_ch2_decision(message.reason);
+          stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:NONREFRESH_FAILURE_LIMIT");
+          return;
+        }
+        enter_recovery_wait("FULL_PLANCOST_RECOVERABLE_FAILURE: " + message.reason);
+        return;
+
+      case msg::TagCh2DecisionResult::FULL_STATUS_DECISION_SELECTED:
+        if (message.status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED) {
+          record_tag_ch2_nonrefresh_failure();
+          if (callbacks.publish_tag_ch2_decision_cancel) {
+            callbacks.publish_tag_ch2_decision_cancel(
+              msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, "STATUS_MISMATCH_WITH_DECISION_SELECTED");
+          }
+          cancel_tag_ch2_decision("STATUS_MISMATCH_WITH_DECISION_SELECTED");
+          return;
+        }
+        break;
+
+      case msg::TagCh2DecisionResult::FULL_STATUS_UNSPECIFIED:
+      default:
+        record_tag_ch2_nonrefresh_failure();
+        if (callbacks.publish_tag_ch2_decision_cancel) {
+          callbacks.publish_tag_ch2_decision_cancel(
+            msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, "UNSPECIFIED_FULL_PLANCOST_STATUS");
+        }
+        cancel_tag_ch2_decision("UNSPECIFIED_FULL_PLANCOST_STATUS");
+        return;
+    }
+  } else if (message.status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
+    message.status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED)
+  {
+    if (message.baseline_fallback) {
+      record_tag_ch2_nonrefresh_failure();
+      cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");
+      stop_exploration_session("BASELINE_FALLBACK_FAILED");
+      return;
+    }
+    const bool input_refresh =
+      message.decision_reason_code == msg::TagCh2DecisionResult::REASON_CURRENCY_INPUT_REFRESH ||
+      (message.recoverable_raw_cost_change &&
+      message.status == msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED);
+    if (!input_refresh) {
+      record_tag_ch2_nonrefresh_failure();
+      if (callbacks.publish_tag_ch2_decision_cancel) {
+        callbacks.publish_tag_ch2_decision_cancel(
+          msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message.reason);
+      }
+      cancel_tag_ch2_decision(message.reason);
+      return;
+    }
+    record_tag_ch2_input_refresh_failure();
+    std::string limit_reason;
+    if (tag_ch2_input_refresh_budget_exhausted(&limit_reason)) {
+      if (callbacks.publish_tag_ch2_decision_cancel) {
+        callbacks.publish_tag_ch2_decision_cancel(
+          msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message.reason);
+      }
+      cancel_tag_ch2_decision(message.reason);
+      stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + limit_reason);
+      return;
+    }
+    enter_recovery_wait("RECOVERABLE_DECISION_FAILURE: " + message.reason);
+    return;
+  }
+
+  if (message.selected_sequence_index >= expected_source_indices.size() ||
+    expected_source_indices.empty() ||
+    expected_source_indices[message.selected_sequence_index] != message.selected_source_index ||
+    message.selected_sequence_index >= tag_ch2_pending_frontier_sequence_.size())
+  {
+    if (callbacks.log_warn) {
+      callbacks.log_warn("Rejecting TAG_CH2 result with source/sequence mapping mismatch");
+    }
+    record_tag_ch2_nonrefresh_failure();
+    cancel_tag_ch2_decision("SOURCE_SEQUENCE_MAPPING_MISMATCH");
+    return;
+  }
+  const auto match = std::find_if(
+    active_batch->candidates.begin(), active_batch->candidates.end(),
+    [&message](const auto & candidate) {
+      return candidate.source_index == message.selected_source_index;
+    });
+  const auto & pending_frontier = tag_ch2_pending_frontier_sequence_[message.selected_sequence_index];
+  const bool same_cell = match != active_batch->candidates.end() &&
+    match->center_cell_x == pending_frontier.center_cell.first &&
+    match->center_cell_y == pending_frontier.center_cell.second;
+  const bool same_pending_goal = match != active_batch->candidates.end() &&
+    (!pending_frontier.goal_point ||
+    (match->has_goal_point &&
+    std::abs(match->goal_point.x - pending_frontier.goal_point->first) < 1.0e-6 &&
+    std::abs(match->goal_point.y - pending_frontier.goal_point->second) < 1.0e-6));
+  if (match == active_batch->candidates.end() || !match->has_goal_point ||
+    !same_cell || !same_pending_goal ||
+    match->goal_point.x != message.selected_goal.pose.position.x ||
+    match->goal_point.y != message.selected_goal.pose.position.y ||
+    message.selected_goal.header.frame_id.empty() ||
+    message.selected_goal.header.frame_id != active_batch->header.frame_id ||
+    !message.query_cleanup_confirmed)
+  {
+    if (callbacks.log_warn) {
+      callbacks.log_warn("Rejecting TAG_CH2 result with invalid frozen endpoint, pool, or cleanup state");
+    }
+    record_tag_ch2_nonrefresh_failure();
+    cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
+    return;
+  }
+
+  const std::string status = message.status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
+    "ONLINE_SELECTED" : "FALLBACK_SELECTED";
+  if (params.tag_ch2_selection_policy &&
+    params.tag_ch2_selection_policy->complete_selection(
+      message.decision_id, message.selected_source_index, status, message.reason,
+      message.selected_goal, message.selected_sequence_index))
+  {
+    return;
+  }
+  if (params.tag_ch2_decision_mode == "tag_ch2_refinement" && !legacy_decision_path_enabled) {
+    if (callbacks.log_warn) {
+      callbacks.log_warn("Rejecting TAG_CH2 result: policy completion was not accepted");
+    }
+    record_tag_ch2_nonrefresh_failure();
+    cancel_tag_ch2_decision("POLICY_COMPLETION_NOT_ACCEPTED");
+    return;
+  }
+  if (!accept_tag_ch2_decision(
+      message.decision_id, message.selected_sequence_index, message.selected_goal,
+      status, message.reason, message.session_id, message.batch_id,
+      message.selected_source_index))
+  {
+    if (callbacks.log_warn) {
+      callbacks.log_warn("TAG_CH2 result rejected by core lifecycle gate");
+    }
+  }
+}
+
 void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
 {
   if (!tag_ch2_waiting_decision_) {return;}
@@ -546,6 +798,9 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   pending_cancel_reason.reset();
   pending_frontier_sequence.clear();
   tag_ch2_waiting_decision_ = false;
+  tag_ch2_recovery_waiting_ = false;
+  tag_ch2_preemption_pending_ = false;
+  tag_ch2_last_exported_batch_id_ = 0U;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
   tag_ch2_pending_robot_pose_.reset();
@@ -637,6 +892,12 @@ void FrontierExplorerCore::stop_exploration_session(const std::string & reason)
     " goal_in_progress=" + std::string(goal_in_progress ? "true" : "false") +
     " cancel_request_in_progress=" +
     std::string(cancel_request_in_progress ? "true" : "false"));
+  if (callbacks.cancel_tag_ch2_recovery_timer) {
+    callbacks.cancel_tag_ch2_recovery_timer();
+  }
+  if (callbacks.publish_tag_ch2_decision_cancel && tag_ch2_waiting_decision_) {
+    callbacks.publish_tag_ch2_decision_cancel(msg::TagCh2DecisionCancel::REASON_STOP, reason);
+  }
   exploration_enabled = false;
   reset_exploration_runtime_state(true);
   if (goal_in_progress) {

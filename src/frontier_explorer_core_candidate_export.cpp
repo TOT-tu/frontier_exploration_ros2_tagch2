@@ -94,6 +94,7 @@ void FrontierExplorerCore::observe_candidate_batch(
     FrontierDecisionBatchObservation observation;
     observation.session_id = params.tag_ch2_candidate_export_session_id;
     observation.batch_id = candidate_export_next_batch_id++;
+    tag_ch2_last_exported_batch_id_ = observation.batch_id;
     observation.generated_at_ns = suppression_metadata.evaluated_at_ns;
     observation.event = event;
     observation.outcome = !filtered_frontiers.empty() ?

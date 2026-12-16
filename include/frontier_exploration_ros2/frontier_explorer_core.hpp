@@ -16,6 +16,7 @@ limitations under the License.
 
 #pragma once
 
+#include <chrono>
 #include <deque>
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +39,9 @@ limitations under the License.
 #include "frontier_exploration_ros2/mrtsp_ordering.hpp"
 #include "frontier_exploration_ros2/frontier_types.hpp"
 #include "frontier_exploration_ros2/frontier_selection_policy.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_decision_cancel.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_decision_result.hpp"
+#include "frontier_exploration_ros2/msg/tag_ch2_frontier_batch.hpp"
 
 namespace frontier_exploration_ros2
 {
@@ -199,6 +203,10 @@ struct FrontierExplorerCoreCallbacks
   std::function<void(const nav_msgs::msg::OccupancyGrid &)> publish_optimized_map;
   std::function<void(const FrontierDecisionBatchObservation &)> publish_candidate_batch;
   std::function<bool(std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &)> request_tag_ch2_decision;
+  std::function<void(std::uint8_t reason, const std::string & detail)> publish_tag_ch2_decision_cancel;
+  std::function<void(std::chrono::milliseconds delay)> schedule_tag_ch2_recovery_timer;
+  std::function<void()> cancel_tag_ch2_recovery_timer;
+  std::function<void()> invalidate_tag_ch2_exported_batch;
   std::function<void(const std::string &)> on_endgame_evaluation;
   std::function<void(const std::string &, const nav_msgs::msg::OccupancyGrid &)> on_endgame_progress_reset;
   std::function<void(const std::string &)> on_endgame_progress_observation;
@@ -247,14 +255,30 @@ public:
   void try_send_next_goal();
   // Recovery gate shared by every scheduler source (map/costmap/timer).
   // While set, no new decision or navigation goal may be requested.
+  bool is_full_plancost_strategy() const noexcept
+  {
+    return params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
+  }
   void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting;}
-  void request_tag_ch2_baseline_fallback() {tag_ch2_baseline_fallback_pending_ = true;}
-  bool tag_ch2_baseline_fallback_pending() const {return tag_ch2_baseline_fallback_pending_;}
+  void request_tag_ch2_baseline_fallback()
+  {
+    if (!is_full_plancost_strategy()) {tag_ch2_baseline_fallback_pending_ = true;}
+  }
+  bool tag_ch2_baseline_fallback_pending() const
+  {
+    return !is_full_plancost_strategy() && tag_ch2_baseline_fallback_pending_;
+  }
   bool tag_ch2_baseline_fallback_available() const
   {
-    return params.tag_ch2_baseline_fallback_enabled &&
+    return !is_full_plancost_strategy() && params.tag_ch2_baseline_fallback_enabled &&
       !tag_ch2_baseline_fallback_pending_ && !tag_ch2_baseline_fallback_used_;
   }
+
+  void handle_tag_ch2_decision_result(
+    const msg::TagCh2DecisionResult & message,
+    const std::optional<msg::TagCh2FrontierBatch> & active_batch,
+    const std::vector<std::uint32_t> & expected_source_indices,
+    bool legacy_decision_path_enabled = false);
 
   bool accept_tag_ch2_decision(
     std::uint64_t decision_id, std::uint32_t sequence_index,
@@ -575,6 +599,7 @@ public:
 
   // Monotonic only within tag_ch2_candidate_export_session_id.
   std::uint64_t candidate_export_next_batch_id{1U};
+  std::uint64_t tag_ch2_last_exported_batch_id_{0U};
   bool tag_ch2_waiting_decision_{false};
   bool tag_ch2_recovery_waiting_{false};
   bool tag_ch2_baseline_fallback_pending_{false};

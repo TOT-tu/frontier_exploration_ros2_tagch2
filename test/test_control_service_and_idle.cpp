@@ -59,7 +59,13 @@ public:
     node.core_->exploration_enabled = true;
     node.core_->tag_ch2_waiting_decision_ = true;
     node.core_->tag_ch2_active_decision_id_ = decision_id;
-    node.core_->tag_ch2_pending_frontier_sequence_ = {frontier};
+    auto armed_frontier = frontier;
+    if (!batch.candidates.empty() && armed_frontier.center_cell == std::make_pair(0, 0)) {
+      armed_frontier.center_cell = {
+        batch.candidates.front().center_cell_x,
+        batch.candidates.front().center_cell_y};
+    }
+    node.core_->tag_ch2_pending_frontier_sequence_ = {armed_frontier};
     geometry_msgs::msg::Pose request_pose;
     request_pose.orientation.w = 1.0;
     node.core_->tag_ch2_pending_robot_pose_ = request_pose;
@@ -261,6 +267,13 @@ msg::TagCh2DecisionResult make_tag_ch2_result(
   result.batch_id = 42U;
   result.decision_id = decision_id;
   result.status = status;
+  if (status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED) {
+    result.full_plancost_status = msg::TagCh2DecisionResult::FULL_STATUS_DECISION_SELECTED;
+  } else if (status == msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED) {
+    result.full_plancost_status = msg::TagCh2DecisionResult::FULL_STATUS_MAP_REBUILD_REQUIRED;
+  } else {
+    result.full_plancost_status = msg::TagCh2DecisionResult::FULL_STATUS_PARTIAL_MATRIX_UNUSABLE;
+  }
   result.reason = "test";
   result.selected_source_index = 7U;
   result.selected_sequence_index = 0U;
@@ -804,8 +817,11 @@ protected:
     const std::string & decision_mode = "original_mrtsp",
     bool baseline_fallback_enabled = false,
     bool legacy_decision_path_enabled = false,
-    const std::string & selection_strategy = "two_stage_ours")
+    const std::string & selection_strategy = "")
   {
+    const std::string effective_strategy = selection_strategy.empty() ?
+      (decision_mode == "tag_ch2_refinement" ? "FULL_PLANCOST_DA_DIRECTION_V1" : "original_mrtsp") :
+      selection_strategy;
     rclcpp::NodeOptions options;
     options.parameter_overrides({
       rclcpp::Parameter("autostart", autostart),
@@ -813,7 +829,7 @@ protected:
       rclcpp::Parameter("completion_event_enabled", false),
       rclcpp::Parameter("frontier_suppression_enabled", false),
       rclcpp::Parameter("tag_ch2_decision_mode", decision_mode),
-      rclcpp::Parameter("tag_ch2_selection_strategy", selection_strategy),
+      rclcpp::Parameter("tag_ch2_selection_strategy", effective_strategy),
       rclcpp::Parameter("tag_ch2_baseline_fallback_enabled", baseline_fallback_enabled),
       rclcpp::Parameter("tag_ch2_legacy_decision_path_enabled", legacy_decision_path_enabled),
     });
@@ -964,7 +980,7 @@ TEST_F(FrontierControlNodeTests, RecoveryDoesNotImplicitlySelectBaselineMode)
 
 }
 
-TEST_F(FrontierControlNodeTests, FullPlanCostUnusablePartialRequestsExplicitBaselineFallback)
+TEST_F(FrontierControlNodeTests, FullPlanCostUnusablePartialDoesNotRequestBaselineFallback)
 {
   create_node(false, true, "tag_ch2_refinement", true, false,
     "FULL_PLANCOST_DA_DIRECTION_V1");
@@ -973,13 +989,16 @@ TEST_F(FrontierControlNodeTests, FullPlanCostUnusablePartialRequestsExplicitBase
     *node_, batch, 33U, make_frontier(2.0, 3.0, 10));
   auto unusable = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 33U);
+  unusable.full_plancost_status =
+    msg::TagCh2DecisionResult::FULL_STATUS_PARTIAL_MATRIX_UNUSABLE;
   unusable.reason = "PARTIAL_MATRIX_UNUSABLE:NO_EXACT_K_SEQUENCE";
   unusable.decision_reason_code =
     msg::TagCh2DecisionResult::REASON_PARTIAL_MATRIX_UNUSABLE;
   FrontierExplorerNodeTestAccess::receive(*node_, unusable);
-  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::recovery_waiting(*node_));
-  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 0U);
+  EXPECT_EQ(FrontierExplorerNodeTestAccess::nonrefresh_failure_count(*node_), 1U);
 }
 
 TEST_F(FrontierControlNodeTests, InputRefreshDoesNotSelectBaselineRequestMode)
@@ -1276,7 +1295,7 @@ TEST_F(FrontierControlNodeTests, OursBoundaryDoesNotEmitFrontierExhausted)
   std::filesystem::remove_all(evidence);
 }
 
-TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNavigationTerminal)
+TEST_F(FrontierControlNodeTests, BaselineFallbackRemainsDisabledInFullPlanCostMode)
 {
   using NavigateToPose = nav2_msgs::action::NavigateToPose;
   using GoalHandle = rclcpp_action::ServerGoalHandle<NavigateToPose>;
@@ -1295,13 +1314,14 @@ TEST_F(FrontierControlNodeTests, BaselineFallbackEligibilityResetsAfterTrustedNa
   FrontierExplorerNodeTestAccess::arm_tag_ch2_decision(
     *node_, batch, 21U, make_frontier(2.0, 3.0, 10));
   FrontierExplorerNodeTestAccess::request_baseline_fallback(*node_);
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
   EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
   FrontierExplorerNodeTestAccess::receive(
     *node_, make_tag_ch2_result(msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED, true, 21U));
   ASSERT_TRUE(wait_for_condition([this]() {
       return !FrontierExplorerNodeTestAccess::goal_in_progress(*node_);
     }, std::chrono::milliseconds(3000)));
-  EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
+  EXPECT_FALSE(FrontierExplorerNodeTestAccess::baseline_fallback_available(*node_));
 }
 
 TEST(ControlCliParserTests, ParsesImmediateStart)

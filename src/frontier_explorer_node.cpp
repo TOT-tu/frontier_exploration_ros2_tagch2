@@ -48,31 +48,6 @@ namespace frontier_exploration_ros2
 
 namespace
 {
-bool has_reason_token(const std::string & reason, const std::string & token)
-{
-  std::size_t offset = reason.find(token);
-  while (offset != std::string::npos) {
-    const bool left_boundary = offset == 0U || reason[offset - 1U] == ':' ||
-      reason[offset - 1U] == '(' || reason[offset - 1U] == ' ';
-    const std::size_t end = offset + token.size();
-    const bool right_boundary = end == reason.size() || reason[end] == ':' ||
-      reason[end] == ')' || reason[end] == ' ';
-    if (left_boundary && right_boundary) {return true;}
-    offset = reason.find(token, offset + 1U);
-  }
-  return false;
-}
-
-bool input_refresh_result_reason(const std::string & reason)
-{
-  return has_reason_token(reason, "INPUT_REFRESH_REQUIRED") ||
-    has_reason_token(reason, "INITIAL_CURRENCY_INPUT_REFRESH_REQUIRED") ||
-    has_reason_token(reason, "RECOVERABLE_RAW_COST_CHANGE");
-}
-}  // namespace
-
-namespace
-{
 
 #ifndef FRONTIER_EXPLORATION_SOURCE_REVISION
 #define FRONTIER_EXPLORATION_SOURCE_REVISION "UNKNOWN"
@@ -550,6 +525,30 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     std::uint64_t decision_id, const geometry_msgs::msg::Pose & pose,
     const FrontierSequence & sequence) {
       return this->requestTagCh2Decision(decision_id, pose, sequence);
+    };
+  callbacks.publish_tag_ch2_decision_cancel = [this](
+    std::uint8_t reason, const std::string & detail) {
+      this->publishTagCh2DecisionCancel(reason, detail);
+    };
+  callbacks.schedule_tag_ch2_recovery_timer = [this](std::chrono::milliseconds delay) {
+      if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+      tag_ch2_recovery_timer_ = this->create_wall_timer(delay, [this]() {
+          if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
+          if (core_ && runtime_state_ == RuntimeState::RUNNING && core_->exploration_enabled) {
+            core_->set_tag_ch2_recovery_waiting(false);
+            core_->try_send_next_goal();
+          }
+        });
+    };
+  callbacks.cancel_tag_ch2_recovery_timer = [this]() {
+      if (tag_ch2_recovery_timer_) {
+        tag_ch2_recovery_timer_->cancel();
+        tag_ch2_recovery_timer_.reset();
+      }
+    };
+  callbacks.invalidate_tag_ch2_exported_batch = [this]() {
+      latest_tag_ch2_batch_.reset();
+      latest_tag_ch2_source_indices_.clear();
     };
   if (params_.tag_ch2_decision_mode == "tag_ch2_refinement") {
     if (params_.tag_ch2_selection_strategy == "heuristic_dp") {
@@ -1715,173 +1714,14 @@ bool FrontierExplorerNode::requestTagCh2Decision(
 void FrontierExplorerNode::receiveTagCh2DecisionResult(
   const msg::TagCh2DecisionResult::ConstSharedPtr message)
 {
-  if (!message || !core_ || !latest_tag_ch2_batch_ ||
-    message->session_id != latest_tag_ch2_batch_->session_id ||
-    message->batch_id != latest_tag_ch2_batch_->batch_id ||
-    message->decision_id != core_->tag_ch2_active_decision_id())
-  {
-    RCLCPP_WARN(this->get_logger(), "Ignoring TAG_CH2 result with stale request identity");
+  if (!message || !core_) {
     return;
   }
-  if (!message->query_cleanup_confirmed) {
-    RCLCPP_ERROR(this->get_logger(),
-      "TAG_CH2 result for current request has unconfirmed query cleanup; entering SAFETY_BLOCKED");
-    core_->stop_exploration_session("SAFETY_BLOCKED_QUERY_CLEANUP_UNCONFIRMED");
-    return;
-  }
-  const bool restart_required =
-    message->status == msg::TagCh2DecisionResult::STATUS_RESTART_REQUIRED;
-  if (message->lightweight_noncertified_estimate) {
-    RCLCPP_INFO(get_logger(), "LIGHTWEIGHT_NONCERTIFIED_ESTIMATE decision=%lu matrix=%lu cleanup=%s",
-      static_cast<unsigned long>(message->decision_id),
-      static_cast<unsigned long>(message->matrix_revision),
-      message->query_cleanup_confirmed ? "confirmed" : "unconfirmed");
-  }
-  const std::string status = message->status == msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED ?
-    "ONLINE_SELECTED" : message->status == msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED ?
-    "FALLBACK_SELECTED" : "NO_VALID_DECISION";
-  if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
-    message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
-    const bool full_plancost = params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
-    const bool typed_map_rebuild = full_plancost &&
-      message->full_plancost_status == msg::TagCh2DecisionResult::FULL_STATUS_MAP_REBUILD_REQUIRED;
-    const bool typed_safety_blocked = full_plancost &&
-      message->full_plancost_status == msg::TagCh2DecisionResult::FULL_STATUS_SAFETY_BLOCKED;
-    if (typed_safety_blocked) {
-      RCLCPP_ERROR(get_logger(),
-        "FULL_PLANCOST typed SAFETY_BLOCKED; stopping without recovery-text reinterpretation");
-      core_->stop_exploration_session("SAFETY_BLOCKED");
-      return;
-    }
-    const bool typed_unusable_partial_matrix =
-      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_PARTIAL_MATRIX_UNUSABLE;
-    // Keep the legacy text prefix only as a backwards-compatible path for
-    // older TAG_CH2 producers that do not populate the typed field.
-    const bool legacy_unusable_partial_matrix =
-      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_UNSPECIFIED &&
-      message->reason.rfind("PARTIAL_MATRIX_UNUSABLE:", 0U) == 0U;
-    const bool unusable_partial_matrix =
-      typed_unusable_partial_matrix || legacy_unusable_partial_matrix;
-    if (full_plancost && unusable_partial_matrix && !message->baseline_fallback &&
-      core_->tag_ch2_baseline_fallback_available()) {
-      // A partial full-matrix result that cannot support an exact-K sequence
-      // gets one explicit, separately audited baseline request. The fallback
-      // still passes the normal live map/goal/endpoint gates in the core.
-      core_->request_tag_ch2_baseline_fallback();
-      core_->set_tag_ch2_recovery_waiting(true);
-      RCLCPP_WARN(this->get_logger(),
-        "FULL_PLANCOST partial matrix unusable; requesting explicit BASELINE_FALLBACK");
-      publishTagCh2DecisionCancel(
-        msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID, message->reason);
-      core_->cancel_tag_ch2_decision("PARTIAL_MATRIX_BASELINE_FALLBACK: " + message->reason);
-      if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-      tag_ch2_recovery_timer_ = this->create_wall_timer(
-        std::chrono::milliseconds(200), [this]() {
-          if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-          if (core_ && runtime_state_ == RuntimeState::RUNNING) {
-            core_->set_tag_ch2_recovery_waiting(false);
-            core_->try_send_next_goal();
-          }
-        });
-      return;
-    }
-    if (message->baseline_fallback) {
-      core_->record_tag_ch2_nonrefresh_failure();
-      core_->cancel_tag_ch2_decision("BASELINE_FALLBACK_FAILED");
-      core_->stop_exploration_session("BASELINE_FALLBACK_FAILED");
-      return;
-    }
-    // Only the typed result field opens the input-refresh path.  Terminal
-    // stage/reason text is diagnostic and cannot grant recovery by itself.
-    const bool input_refresh_reason_code =
-      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_CURRENCY_INPUT_REFRESH;
-    const bool input_refresh = typed_map_rebuild || (message->recoverable_raw_cost_change &&
-      (input_refresh_reason_code ||
-      (restart_required || input_refresh_result_reason(message->reason))));
-    if (!input_refresh) {
-      core_->record_tag_ch2_nonrefresh_failure();
-      publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
-        message->reason);
-      core_->cancel_tag_ch2_decision(message->reason);
-      return;
-    }
-    // Input refresh is a normal re-entry into the active TAG_CH2 strategy.
-    // Baseline fallback is requested only by an explicit baseline request/result;
-    // never infer it from an input-refresh result.
-    core_->record_tag_ch2_input_refresh_failure();
-    std::string limit_reason;
-    if (core_->tag_ch2_input_refresh_budget_exhausted(&limit_reason)) {
-      publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
-        message->reason);
-      core_->cancel_tag_ch2_decision(message->reason);
-      core_->stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + limit_reason);
-      return;
-    }
-    core_->set_tag_ch2_recovery_waiting(true);
-    publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
-      message->reason);
-    core_->cancel_tag_ch2_decision("RECOVERABLE_DECISION_FAILURE: " + message->reason);
-    if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-    tag_ch2_recovery_timer_ = this->create_wall_timer(
-      std::chrono::milliseconds(200), [this]() {
-        if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-        if (core_ && runtime_state_ == RuntimeState::RUNNING) {
-          core_->set_tag_ch2_recovery_waiting(false);
-          core_->try_send_next_goal();
-        }
-      });
-    return;
-  }
-  if (message->selected_sequence_index >= latest_tag_ch2_source_indices_.size() ||
-    latest_tag_ch2_source_indices_.empty() ||
-    latest_tag_ch2_source_indices_[message->selected_sequence_index] !=
-    message->selected_source_index)
-  {
-    RCLCPP_WARN(this->get_logger(),
-      "Rejecting TAG_CH2 result with source/sequence mapping mismatch");
-    core_->record_tag_ch2_nonrefresh_failure();
-    core_->cancel_tag_ch2_decision("SOURCE_SEQUENCE_MAPPING_MISMATCH");
-    return;
-  }
-  const auto match = std::find_if(
-    latest_tag_ch2_batch_->candidates.begin(), latest_tag_ch2_batch_->candidates.end(),
-    [message](const auto & candidate) {
-      return candidate.source_index == message->selected_source_index;
-    });
-  if (match == latest_tag_ch2_batch_->candidates.end() || !match->has_goal_point ||
-    match->goal_point.x != message->selected_goal.pose.position.x ||
-    match->goal_point.y != message->selected_goal.pose.position.y ||
-    message->selected_goal.header.frame_id != latest_tag_ch2_batch_->header.frame_id ||
-    !message->query_cleanup_confirmed) {
-    RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result with invalid frozen endpoint or cleanup state");
-    core_->record_tag_ch2_nonrefresh_failure();
-    core_->cancel_tag_ch2_decision("RESULT_ENDPOINT_OR_CLEANUP_MISMATCH");
-    return;
-  }
-  if (params_.tag_ch2_selection_policy &&
-    params_.tag_ch2_selection_policy->complete_selection(
-      message->decision_id, message->selected_source_index, status, message->reason,
-      message->selected_goal, message->selected_sequence_index))
-  {
-    return;
-  }
-  if (params_.tag_ch2_decision_mode == "tag_ch2_refinement" &&
-    !tag_ch2_legacy_decision_path_enabled_) {
-    // New TAG_CH2 production mode has one result owner.  A policy completion
-    // that cannot bind the current request is rejected; it must not fall back
-    // to the legacy direct-accept path and accidentally bypass policy routing.
-    RCLCPP_WARN(this->get_logger(), "Rejecting TAG_CH2 result: policy completion was not accepted");
-    core_->record_tag_ch2_nonrefresh_failure();
-    core_->cancel_tag_ch2_decision("POLICY_COMPLETION_NOT_ACCEPTED");
-    return;
-  }
-  if (!core_->accept_tag_ch2_decision(
-      message->decision_id, message->selected_sequence_index, message->selected_goal,
-      status, message->reason, message->session_id, message->batch_id,
-      message->selected_source_index))
-  {
-    RCLCPP_WARN(this->get_logger(), "TAG_CH2 result rejected by core lifecycle gate");
-  }
+  core_->handle_tag_ch2_decision_result(
+    *message,
+    latest_tag_ch2_batch_,
+    latest_tag_ch2_source_indices_,
+    tag_ch2_legacy_decision_path_enabled_);
 }
 
 void FrontierExplorerNode::publishTagCh2DecisionCancel(

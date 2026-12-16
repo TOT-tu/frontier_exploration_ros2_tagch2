@@ -16,7 +16,7 @@ frontier_explorer:
     tag_ch2_decision_mode: tag_ch2_refinement
     tag_ch2_selection_strategy: FULL_PLANCOST_DA_DIRECTION_V1
     tag_ch2_legacy_decision_path_enabled: false
-    tag_ch2_baseline_fallback_enabled: true
+    tag_ch2_baseline_fallback_enabled: false
     return_to_start_on_complete: true
     escape_enabled: true
     goal_preemption_enabled: true

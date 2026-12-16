@@ -261,6 +261,6 @@ frontier_explorer:
     tag_ch2_candidate_export_topic: explore/tag_ch2/frontier_batch
     tag_ch2_candidate_export_qos_depth: 10
     tag_ch2_decision_mode: original_mrtsp
-    tag_ch2_selection_strategy: two_stage_ours
+    tag_ch2_selection_strategy: original_mrtsp
     tag_ch2_legacy_decision_path_enabled: false
 

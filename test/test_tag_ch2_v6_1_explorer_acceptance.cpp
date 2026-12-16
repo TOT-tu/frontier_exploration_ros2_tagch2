@@ -1,0 +1,546 @@
+#include <gtest/gtest.h>
+
+#include <action_msgs/msg/goal_status.hpp>
+#include <geometry_msgs/msg/pose.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "frontier_exploration_ros2/frontier_explorer_core.hpp"
+#include "frontier_exploration_ros2/frontier_selection_policy.hpp"
+
+namespace frontier_exploration_ros2
+{
+namespace
+{
+using ResultMsg = msg::TagCh2DecisionResult;
+using BatchMsg = msg::TagCh2FrontierBatch;
+
+geometry_msgs::msg::Pose make_pose(double x, double y, double yaw = 0.0)
+{
+  geometry_msgs::msg::Pose p;
+  p.position.x = x;
+  p.position.y = y;
+  p.orientation.w = std::cos(yaw * 0.5);
+  p.orientation.z = std::sin(yaw * 0.5);
+  return p;
+}
+
+nav_msgs::msg::OccupancyGrid make_grid(int width, int height, int8_t value)
+{
+  nav_msgs::msg::OccupancyGrid g;
+  g.header.frame_id = "map";
+  g.info.width = static_cast<uint32_t>(width);
+  g.info.height = static_cast<uint32_t>(height);
+  g.info.resolution = 1.0;
+  g.info.origin.orientation.w = 1.0;
+  g.data.assign(static_cast<std::size_t>(width * height), value);
+  return g;
+}
+
+class FakeGoalHandle : public GoalHandleInterface
+{
+public:
+  void cancel_goal_async(
+    std::function<void(bool, const std::string &)> callback) override
+  {
+    ++cancel_calls;
+    pending_cancel = std::move(callback);
+  }
+  int cancel_calls{0};
+  std::function<void(bool, const std::string &)> pending_cancel;
+};
+
+struct ExplorerHarness
+{
+  int64_t steady_ns{1'000'000'000};
+  int64_t ros_ns{1'000'000'000};
+  geometry_msgs::msg::Pose pose{make_pose(5.0, 5.0)};
+  std::vector<GoalDispatchRequest> dispatches;
+  std::vector<std::uint64_t> decision_ids;
+  std::vector<FrontierSequence> requested_sequences;
+  std::optional<BatchMsg> latest_batch;
+  std::vector<std::uint32_t> expected_source_indices;
+  std::vector<std::pair<std::uint8_t, std::string>> cancels;
+  bool recovery_timer_scheduled{false};
+  bool recovery_timer_cancelled{false};
+  bool batch_invalidated{false};
+  bool exploration_completed{false};
+  std::vector<std::string> warnings;
+  std::function<FrontierSearchResult(const geometry_msgs::msg::Pose &)> custom_search;
+  std::unique_ptr<FrontierExplorerCore> core;
+
+  explicit ExplorerHarness(
+    const std::string & strategy = "FULL_PLANCOST_DA_DIRECTION_V1",
+    const std::string & mode = "tag_ch2_refinement",
+    bool baseline_fallback_enabled = false,
+    std::size_t max_refresh_failures = 6U,
+    double max_refresh_wall_s = 8.0)
+  {
+    FrontierExplorerCoreParams params;
+    params.tag_ch2_decision_mode = mode;
+    params.tag_ch2_selection_strategy = strategy;
+    params.tag_ch2_baseline_fallback_enabled = baseline_fallback_enabled;
+    params.tag_ch2_candidate_export_enabled = true;
+    params.tag_ch2_candidate_export_session_id = "exp-v6-1";
+    params.tag_ch2_input_refresh_max_consecutive_failures = max_refresh_failures;
+    params.tag_ch2_input_refresh_max_wall_time_s = max_refresh_wall_s;
+    params.frontier_map_optimization_enabled = false;
+    params.frontier_selection_min_distance = 0.0;
+    params.post_goal_settle_enabled = false;
+    params.return_to_start_on_complete = false;
+    params.escape_enabled = false;
+
+    FrontierExplorerCoreCallbacks cb;
+    cb.now_ns = [this]() {return ros_ns;};
+    cb.steady_now_ns = [this]() {return steady_ns;};
+    cb.get_current_pose = [this]() {return std::optional<geometry_msgs::msg::Pose>{pose};};
+    cb.wait_for_action_server = [](double) {return true;};
+    cb.dispatch_goal_request = [this](const GoalDispatchRequest & req) {
+        dispatches.push_back(req);
+      };
+    cb.publish_frontier_markers = [](const FrontierSequence &) {};
+    cb.publish_selected_frontier_pose = [](const geometry_msgs::msg::PoseStamped &) {};
+    cb.publish_optimized_map = [](const nav_msgs::msg::OccupancyGrid &) {};
+    cb.publish_candidate_batch = [this](const FrontierDecisionBatchObservation & obs) {
+        BatchMsg msg;
+        msg.header.frame_id = "map";
+        msg.session_id = obs.session_id;
+        msg.batch_id = obs.batch_id;
+        for (const auto & item : obs.candidates) {
+          msg::TagCh2FrontierCandidate c;
+          c.source_index = static_cast<std::uint32_t>(item.source_index);
+          c.center_cell_x = item.candidate.center_cell.first;
+          c.center_cell_y = item.candidate.center_cell.second;
+          c.has_goal_point = item.candidate.goal_point.has_value();
+          if (item.candidate.goal_point) {
+            c.goal_point.x = item.candidate.goal_point->first;
+            c.goal_point.y = item.candidate.goal_point->second;
+          }
+          msg.candidates.push_back(c);
+        }
+        latest_batch = std::move(msg);
+      };
+    cb.request_tag_ch2_decision = [this](
+      std::uint64_t decision_id, const geometry_msgs::msg::Pose &, const FrontierSequence & seq) {
+        decision_ids.push_back(decision_id);
+        requested_sequences.push_back(seq);
+        expected_source_indices.clear();
+        if (latest_batch) {
+          for (const auto & f : seq) {
+            for (const auto & c : latest_batch->candidates) {
+              if (c.center_cell_x == f.center_cell.first &&
+                c.center_cell_y == f.center_cell.second)
+              {
+                expected_source_indices.push_back(c.source_index);
+                break;
+              }
+            }
+          }
+        }
+        return true;
+      };
+    cb.publish_tag_ch2_decision_cancel = [this](std::uint8_t r, const std::string & detail) {
+        cancels.emplace_back(r, detail);
+      };
+    cb.schedule_tag_ch2_recovery_timer = [this](std::chrono::milliseconds) {
+        recovery_timer_scheduled = true;
+      };
+    cb.cancel_tag_ch2_recovery_timer = [this]() {
+        recovery_timer_cancelled = true;
+      };
+    cb.invalidate_tag_ch2_exported_batch = [this]() {
+        latest_batch.reset();
+        expected_source_indices.clear();
+        batch_invalidated = true;
+      };
+    cb.on_exploration_complete = [this]() {exploration_completed = true;};
+    cb.log_debug = [](const std::string &) {};
+    cb.log_info = [](const std::string &) {};
+    cb.log_warn = [this](const std::string & w) {warnings.push_back(w);};
+    cb.log_error = [this](const std::string & w) {warnings.push_back(w);};
+
+    if (mode == "tag_ch2_refinement") {
+      params.tag_ch2_selection_policy =
+        std::make_shared<TagCh2SelectionPolicy>(cb.request_tag_ch2_decision);
+    } else {
+      params.selection_policy = std::make_shared<NativeMrtspPolicy>(
+        [this](const FrontierSequence & frontiers, const geometry_msgs::msg::Pose & p) {
+          return core->build_mrtsp_frontier_sequence(frontiers, p);
+        });
+    }
+
+    core = std::make_unique<FrontierExplorerCore>(params, cb);
+    auto map = make_grid(14, 14, -1);
+    for (int y = 3; y <= 9; ++y) {
+      for (int x = 3; x <= 9; ++x) {map.data[static_cast<std::size_t>(y * 14 + x)] = 0;}
+    }
+    const auto costs = make_grid(14, 14, 0);
+    core->map = OccupancyGrid2d(map);
+    core->decision_map = OccupancyGrid2d(map);
+    core->costmap = OccupancyGrid2d(costs);
+    core->local_costmap = OccupancyGrid2d(costs);
+  }
+
+  void set_custom_search(
+    std::function<FrontierSearchResult(const geometry_msgs::msg::Pose &)> fn)
+  {
+    custom_search = std::move(fn);
+    core->callbacks.frontier_search = [this](
+      const geometry_msgs::msg::Pose & p, const OccupancyGrid2d &,
+      const OccupancyGrid2d &, const std::optional<OccupancyGrid2d> &,
+      double, bool) {
+        return custom_search(p);
+      };
+  }
+
+  ResultMsg make_ok_result(std::size_t seq_idx = 0U) const
+  {
+    ResultMsg m;
+    assert(latest_batch.has_value());
+    assert(seq_idx < expected_source_indices.size());
+    const auto src_idx = expected_source_indices[seq_idx];
+    const auto & cand = latest_batch->candidates.at(src_idx);
+    m.session_id = latest_batch->session_id;
+    m.batch_id = latest_batch->batch_id;
+    m.decision_id = decision_ids.back();
+    m.status = ResultMsg::STATUS_ONLINE_SELECTED;
+    m.full_plancost_status = ResultMsg::FULL_STATUS_DECISION_SELECTED;
+    m.query_cleanup_confirmed = true;
+    m.selected_sequence_index = static_cast<std::uint32_t>(seq_idx);
+    m.selected_source_index = src_idx;
+    m.selected_goal.header.frame_id = "map";
+    m.selected_goal.pose.position = cand.goal_point;
+    m.selected_goal.pose.orientation.w = 1.0;
+    m.reason = "DECISION_SELECTED:FULL_MATRIX_RESOLVED_AND_EXACT_K_SELECTED";
+    return m;
+  }
+
+  void deliver(const ResultMsg & m)
+  {
+    core->handle_tag_ch2_decision_result(m, latest_batch, expected_source_indices, false);
+  }
+
+  void fire_recovery_timer()
+  {
+    recovery_timer_scheduled = false;
+    if (core->exploration_enabled) {
+      core->set_tag_ch2_recovery_waiting(false);
+      core->try_send_next_goal();
+    }
+  }
+};
+
+TEST(TagCh2V61ExplorerAcceptance, D01_To_D14_IdentityAndTypedRouting)
+{
+  // D01: Normal result resolution & dispatch eligibility
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    ASSERT_EQ(h.decision_ids.size(), 1U);
+    ASSERT_TRUE(h.latest_batch.has_value());
+    h.deliver(h.make_ok_result(0U));
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    EXPECT_EQ(h.dispatches.front().tag_ch2_decision_id, h.decision_ids.front());
+    EXPECT_EQ(h.dispatches.front().tag_ch2_batch_id, h.latest_batch->batch_id);
+  }
+
+  // D02-D09: Stale decision_id, stale batch_id, wrong session_id, source_index mismatch,
+  // sequence_index mismatch, endpoint mismatch, same index different target, frame mismatch
+  auto expect_rejected = [](std::function<void(ExplorerHarness &, ResultMsg &)> corrupt,
+      bool expect_still_waiting) {
+      ExplorerHarness h;
+      h.core->try_send_next_goal();
+      ASSERT_EQ(h.decision_ids.size(), 1U);
+      auto msg = h.make_ok_result(0U);
+      corrupt(h, msg);
+      h.deliver(msg);
+      EXPECT_TRUE(h.dispatches.empty());
+      EXPECT_EQ(h.core->tag_ch2_waiting_decision(), expect_still_waiting);
+    };
+
+  // D02: old decision_id
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.decision_id += 99U;}, true);
+  // D03: old batch_id
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.batch_id += 99U;}, true);
+  // D04: wrong session_id
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.session_id = "wrong-session";}, true);
+  // D05: source_index mismatch
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.selected_source_index += 100U;}, false);
+  // D06: sequence_index mismatch / out of range
+  expect_rejected([](ExplorerHarness & h, ResultMsg & m) {
+    m.selected_sequence_index = static_cast<std::uint32_t>(h.expected_source_indices.size() + 3U);
+  }, false);
+  // D07: candidate endpoint mismatch
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.selected_goal.pose.position.x += 5.0;}, false);
+  // D08: same index pointing to different target in pending pool
+  expect_rejected([](ExplorerHarness & h, ResultMsg &) {
+    h.core->tag_ch2_pending_frontier_sequence_[0].center_cell.first += 50;
+  }, false);
+  // D09: frame_id mismatch
+  expect_rejected([](ExplorerHarness &, ResultMsg & m) {m.selected_goal.header.frame_id = "odom";}, false);
+
+  // D10: cancelled decision late result
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    const auto msg = h.make_ok_result(0U);
+    h.core->cancel_tag_ch2_decision("TEST_CANCEL");
+    h.deliver(msg);
+    EXPECT_TRUE(h.dispatches.empty());
+  }
+
+  // D11 & D12: diagnostic reason text changed / misleading keywords ignored by typed branching
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    auto msg = h.make_ok_result(0U);
+    msg.status = ResultMsg::STATUS_NO_VALID_DECISION;
+    msg.full_plancost_status = ResultMsg::FULL_STATUS_PARTIAL_MATRIX_UNUSABLE;
+    msg.reason = "DECISION_SELECTED:MAP_REBUILD_REQUIRED:ONLINE_SELECTED:SAFETY_BLOCKED";
+    h.deliver(msg);
+    EXPECT_TRUE(h.dispatches.empty());
+    EXPECT_TRUE(h.core->exploration_enabled);  // Did NOT enter SAFETY_BLOCKED from reason text!
+    EXPECT_EQ(h.core->tag_ch2_input_refresh_failure_count(), 0U);  // Did NOT enter MAP_REBUILD from reason text!
+    EXPECT_EQ(h.core->tag_ch2_recovery_failure_count(), 1U);
+  }
+
+  // D14: Cross-pool check: old candidate pool vs new batch cannot cross-reference
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    auto msg = h.make_ok_result(0U);
+    BatchMsg newer_batch = *h.latest_batch;
+    newer_batch.batch_id += 10U;
+    h.latest_batch = newer_batch;
+    h.deliver(msg);  // old batch_id != newer_batch.batch_id -> rejected
+    EXPECT_TRUE(h.dispatches.empty());
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, E01_To_E12_RecoveryStopAndIsolation)
+{
+  // E01 & E02: MAP_REBUILD_REQUIRED clears stale snapshot/batch, re-extracts fresh candidates & pose, creates new decision
+  {
+    ExplorerHarness h;
+    int search_calls = 0;
+    h.set_custom_search([&search_calls](const geometry_msgs::msg::Pose & p) {
+        ++search_calls;
+        FrontierSearchResult sr;
+        FrontierCandidate c{{p.position.x + 2.0, p.position.y}, {p.position.x + 2.0, p.position.y}, 8};
+        c.center_cell = {search_calls, 4};
+        sr.frontiers.push_back(c);
+        return sr;
+      });
+    h.core->try_send_next_goal();
+    ASSERT_EQ(search_calls, 1);
+    const auto old_batch_id = h.latest_batch->batch_id;
+    const auto old_dec_id = h.decision_ids.back();
+
+    ResultMsg rebuild;
+    rebuild.session_id = h.latest_batch->session_id;
+    rebuild.batch_id = old_batch_id;
+    rebuild.decision_id = old_dec_id;
+    rebuild.status = ResultMsg::STATUS_RESTART_REQUIRED;
+    rebuild.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    rebuild.query_cleanup_confirmed = true;
+    h.deliver(rebuild);
+    EXPECT_TRUE(h.batch_invalidated);
+    EXPECT_FALSE(h.latest_batch.has_value());
+    EXPECT_TRUE(h.recovery_timer_scheduled);
+    EXPECT_TRUE(h.dispatches.empty());  // E11: no stale goal during rebuild
+
+    // Move robot pose before next decision
+    h.pose = make_pose(7.0, 6.0);
+    h.fire_recovery_timer();
+    ASSERT_EQ(search_calls, 2);
+    ASSERT_EQ(h.decision_ids.size(), 2U);
+    EXPECT_NE(h.decision_ids.back(), old_dec_id);
+    ASSERT_TRUE(h.latest_batch.has_value());
+    EXPECT_GT(h.latest_batch->batch_id, old_batch_id);
+    h.deliver(h.make_ok_result(0U));
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    EXPECT_DOUBLE_EQ(h.dispatches.front().goal_pose.pose.position.x, 9.0);
+  }
+
+  // E03: Consecutive rebuild count limit
+  {
+    ExplorerHarness h("FULL_PLANCOST_DA_DIRECTION_V1", "tag_ch2_refinement", false, 3U, 60.0);
+    for (int i = 0; i < 3; ++i) {
+      h.core->try_send_next_goal();
+      ResultMsg rebuild;
+      rebuild.session_id = h.latest_batch->session_id;
+      rebuild.batch_id = h.latest_batch->batch_id;
+      rebuild.decision_id = h.decision_ids.back();
+      rebuild.status = ResultMsg::STATUS_RESTART_REQUIRED;
+      rebuild.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+      rebuild.query_cleanup_confirmed = true;
+      h.deliver(rebuild);
+      if (i < 2) {
+        ASSERT_TRUE(h.core->exploration_enabled);
+        h.fire_recovery_timer();
+      }
+    }
+    EXPECT_FALSE(h.core->exploration_enabled);
+    EXPECT_FALSE(h.exploration_completed);
+  }
+
+  // E04: Consecutive rebuild wall-time limit
+  {
+    ExplorerHarness h("FULL_PLANCOST_DA_DIRECTION_V1", "tag_ch2_refinement", false, 10U, 2.0);
+    h.core->try_send_next_goal();
+    ResultMsg r1;
+    r1.session_id = h.latest_batch->session_id;
+    r1.batch_id = h.latest_batch->batch_id;
+    r1.decision_id = h.decision_ids.back();
+    r1.status = ResultMsg::STATUS_RESTART_REQUIRED;
+    r1.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    r1.query_cleanup_confirmed = true;
+    h.deliver(r1);
+    ASSERT_TRUE(h.core->exploration_enabled);
+    h.steady_ns += 3'000'000'000LL;  // +3s > 2s wall-time limit
+    h.fire_recovery_timer();
+    h.core->try_send_next_goal();  // Note: fire_recovery_timer already stopped or next rebuild stops
+    if (h.core->exploration_enabled) {
+      ResultMsg r2;
+      r2.session_id = h.latest_batch->session_id;
+      r2.batch_id = h.latest_batch->batch_id;
+      r2.decision_id = h.decision_ids.back();
+      r2.status = ResultMsg::STATUS_RESTART_REQUIRED;
+      r2.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+      r2.query_cleanup_confirmed = true;
+      h.deliver(r2);
+    }
+    EXPECT_FALSE(h.core->exploration_enabled);
+  }
+
+  // E05: Unconfirmed cleanup forbids rebuild and stops session
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    ResultMsg unconf;
+    unconf.session_id = h.latest_batch->session_id;
+    unconf.batch_id = h.latest_batch->batch_id;
+    unconf.decision_id = h.decision_ids.back();
+    unconf.status = ResultMsg::STATUS_RESTART_REQUIRED;
+    unconf.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    unconf.query_cleanup_confirmed = false;
+    h.deliver(unconf);
+    EXPECT_FALSE(h.core->exploration_enabled);
+    EXPECT_FALSE(h.recovery_timer_scheduled);
+  }
+
+  // E06: Stopped session cancels recovery timer and rejects late timer wakeup
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    ResultMsg r1;
+    r1.session_id = h.latest_batch->session_id;
+    r1.batch_id = h.latest_batch->batch_id;
+    r1.decision_id = h.decision_ids.back();
+    r1.status = ResultMsg::STATUS_RESTART_REQUIRED;
+    r1.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    r1.query_cleanup_confirmed = true;
+    h.deliver(r1);
+    EXPECT_TRUE(h.recovery_timer_scheduled);
+    h.core->stop_exploration_session("USER_STOP");
+    EXPECT_TRUE(h.recovery_timer_cancelled);
+    const auto prev_decisions = h.decision_ids.size();
+    h.fire_recovery_timer();
+    EXPECT_EQ(h.decision_ids.size(), prev_decisions);
+    EXPECT_FALSE(h.core->exploration_enabled);
+  }
+
+  // E07 & E10: Temporary matrix failure is NOT FRONTIER_EXHAUSTED and NEVER triggers baseline fallback
+  {
+    ExplorerHarness h("FULL_PLANCOST_DA_DIRECTION_V1", "tag_ch2_refinement", true);
+    h.core->try_send_next_goal();
+    ResultMsg fail;
+    fail.session_id = h.latest_batch->session_id;
+    fail.batch_id = h.latest_batch->batch_id;
+    fail.decision_id = h.decision_ids.back();
+    fail.status = ResultMsg::STATUS_NO_VALID_DECISION;
+    fail.full_plancost_status = ResultMsg::FULL_STATUS_PARTIAL_MATRIX_UNUSABLE;
+    fail.query_cleanup_confirmed = true;
+    h.deliver(fail);
+    EXPECT_FALSE(h.exploration_completed);
+    EXPECT_FALSE(h.core->tag_ch2_baseline_fallback_pending());
+    EXPECT_FALSE(h.core->tag_ch2_baseline_fallback_available());
+
+    // Even if a producer sends baseline_fallback=true, Explorer blocks it in FULL_PLANCOST
+    h.fire_recovery_timer();
+    ResultMsg bad_fb = h.make_ok_result(0U);
+    bad_fb.baseline_fallback = true;
+    bad_fb.status = ResultMsg::STATUS_FALLBACK_SELECTED;
+    h.deliver(bad_fb);
+    EXPECT_FALSE(h.core->exploration_enabled);
+    EXPECT_TRUE(h.dispatches.empty());
+  }
+
+  // E08: Real frontier exhaustion preserves normal completion path
+  {
+    ExplorerHarness h;
+    h.set_custom_search([](const geometry_msgs::msg::Pose &) {return FrontierSearchResult{};});
+    h.core->try_send_next_goal();
+    EXPECT_TRUE(h.exploration_completed);
+  }
+
+  // E09: Legal recovery path after NavigateToPose ABORTED
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    h.deliver(h.make_ok_result(0U));
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    const int d1 = h.dispatches.front().dispatch_id;
+    h.core->goal_response_callback(d1, std::make_shared<FakeGoalHandle>(), true, "");
+    h.core->get_result_callback(d1, action_msgs::msg::GoalStatus::STATUS_ABORTED, 1, "aborted");
+    EXPECT_TRUE(h.core->exploration_enabled);
+    EXPECT_FALSE(h.core->goal_in_progress);
+    EXPECT_EQ(h.core->goal_state, GoalLifecycleState::IDLE);
+    EXPECT_EQ(h.decision_ids.size(), 2U);
+  }
+
+  // E12: Unconfirmed previous NavigateToPose action forbids new decision or new action
+  {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    h.deliver(h.make_ok_result(0U));
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    const int d1 = h.dispatches.front().dispatch_id;
+    h.core->goal_response_callback(d1, std::make_shared<FakeGoalHandle>(), true, "");
+    h.core->cancel_request_in_progress = true;
+    const auto dec_before = h.decision_ids.size();
+    h.core->try_send_next_goal();
+    EXPECT_EQ(h.decision_ids.size(), dec_before);
+    EXPECT_EQ(h.dispatches.size(), 1U);
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, F12_OriginalMrtspPreservedAndConfigIsolated)
+{
+  // F12: Original MRTSP independent entry preserved
+  ExplorerHarness h("original_mrtsp", "original_mrtsp", false);
+  h.core->try_send_next_goal();
+  EXPECT_TRUE(h.decision_ids.empty());
+  ASSERT_EQ(h.dispatches.size(), 1U);
+  EXPECT_EQ(h.dispatches.front().goal_kind, "frontier");
+
+  // Verify production explorer config disables tag_ch2_baseline_fallback_enabled
+  std::ifstream cfg_in(TAG_CH2_V6_1_EXPLORER_YAML_PATH);
+  ASSERT_TRUE(cfg_in.is_open());
+  std::ostringstream ss;
+  ss << cfg_in.rdbuf();
+  const auto content = ss.str();
+  EXPECT_NE(content.find("tag_ch2_baseline_fallback_enabled: false"), std::string::npos);
+  EXPECT_EQ(content.find("tag_ch2_baseline_fallback_enabled: true"), std::string::npos);
+}
+}  // namespace
+}  // namespace frontier_exploration_ros2

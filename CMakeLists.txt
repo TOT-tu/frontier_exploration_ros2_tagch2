@@ -34,6 +34,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
 
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
+
 add_library(${PROJECT_NAME}_core
   src/frontier_candidate_export.cpp
   src/decision_map.cpp
@@ -55,6 +57,9 @@ target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 target_compile_features(${PROJECT_NAME}_core PUBLIC cxx_std_17)
+target_link_libraries(${PROJECT_NAME}_core
+  ${cpp_typesupport_target}
+)
 ament_target_dependencies(${PROJECT_NAME}_core
   action_msgs
   geometry_msgs
@@ -72,9 +77,6 @@ target_include_directories(${PROJECT_NAME}_node PUBLIC
 target_compile_features(${PROJECT_NAME}_node PUBLIC cxx_std_17)
 target_link_libraries(${PROJECT_NAME}_node
   ${PROJECT_NAME}_core
-)
-rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
-target_link_libraries(${PROJECT_NAME}_node
   ${cpp_typesupport_target}
 )
 target_link_options(${PROJECT_NAME}_node PRIVATE -Wl,--no-as-needed)
@@ -270,6 +272,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_qos_utils
     test/test_qos_utils.cpp
   )
+  target_link_libraries(test_qos_utils
+    ${cpp_typesupport_target}
+  )
   target_include_directories(test_qos_utils PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
@@ -380,6 +385,24 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
   ament_target_dependencies(test_frontier_selection_policy
+    geometry_msgs
+    nav_msgs
+  )
+
+  ament_add_gtest(test_tag_ch2_v6_1_explorer_acceptance
+    test/test_tag_ch2_v6_1_explorer_acceptance.cpp
+  )
+  target_link_libraries(test_tag_ch2_v6_1_explorer_acceptance
+    ${PROJECT_NAME}_core
+  )
+  target_include_directories(test_tag_ch2_v6_1_explorer_acceptance PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_compile_definitions(test_tag_ch2_v6_1_explorer_acceptance PRIVATE
+    TAG_CH2_V6_1_EXPLORER_YAML_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/tag_ch2_full_plancost_da_direction_explorer.yaml"
+  )
+  ament_target_dependencies(test_tag_ch2_v6_1_explorer_acceptance
+    action_msgs
     geometry_msgs
     nav_msgs
   )
