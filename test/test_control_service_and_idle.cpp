@@ -974,6 +974,8 @@ TEST_F(FrontierControlNodeTests, FullPlanCostUnusablePartialRequestsExplicitBase
   auto unusable = make_tag_ch2_result(
     msg::TagCh2DecisionResult::STATUS_NO_VALID_DECISION, true, 33U);
   unusable.reason = "PARTIAL_MATRIX_UNUSABLE:NO_EXACT_K_SEQUENCE";
+  unusable.decision_reason_code =
+    msg::TagCh2DecisionResult::REASON_PARTIAL_MATRIX_UNUSABLE;
   FrontierExplorerNodeTestAccess::receive(*node_, unusable);
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::baseline_fallback_pending(*node_));
   EXPECT_TRUE(FrontierExplorerNodeTestAccess::recovery_waiting(*node_));

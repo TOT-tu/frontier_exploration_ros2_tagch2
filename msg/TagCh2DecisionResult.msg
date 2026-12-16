@@ -3,6 +3,11 @@ uint8 STATUS_FALLBACK_SELECTED=2
 uint8 STATUS_NO_VALID_DECISION=3
 uint8 STATUS_RESTART_REQUIRED=4
 uint8 STATUS_QUERY_CLEANUP_UNCONFIRMED=5
+uint8 REASON_UNSPECIFIED=0
+uint8 REASON_PARTIAL_MATRIX_UNUSABLE=1
+uint8 REASON_CURRENCY_INPUT_REFRESH=2
+uint8 REASON_QUERY_CLEANUP_UNCONFIRMED=3
+uint8 REASON_BASELINE_FALLBACK_FAILURE=4
 string session_id
 uint64 decision_id
 uint64 batch_id
@@ -21,3 +26,4 @@ bool baseline_raw_cost_changed
 string baseline_rejection_reason
 bool recoverable_raw_cost_change
 bool lightweight_noncertified_estimate
+uint8 decision_reason_code

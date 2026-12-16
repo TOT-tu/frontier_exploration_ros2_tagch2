@@ -1744,8 +1744,15 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
   if (message->status != msg::TagCh2DecisionResult::STATUS_ONLINE_SELECTED &&
     message->status != msg::TagCh2DecisionResult::STATUS_FALLBACK_SELECTED) {
     const bool full_plancost = params_.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
-    const bool unusable_partial_matrix =
+    const bool typed_unusable_partial_matrix =
+      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_PARTIAL_MATRIX_UNUSABLE;
+    // Keep the legacy text prefix only as a backwards-compatible path for
+    // older TAG_CH2 producers that do not populate the typed field.
+    const bool legacy_unusable_partial_matrix =
+      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_UNSPECIFIED &&
       message->reason.rfind("PARTIAL_MATRIX_UNUSABLE:", 0U) == 0U;
+    const bool unusable_partial_matrix =
+      typed_unusable_partial_matrix || legacy_unusable_partial_matrix;
     if (full_plancost && unusable_partial_matrix && !message->baseline_fallback &&
       core_->tag_ch2_baseline_fallback_available()) {
       // A partial full-matrix result that cannot support an exact-K sequence
@@ -1777,8 +1784,11 @@ void FrontierExplorerNode::receiveTagCh2DecisionResult(
     }
     // Only the typed result field opens the input-refresh path.  Terminal
     // stage/reason text is diagnostic and cannot grant recovery by itself.
+    const bool input_refresh_reason_code =
+      message->decision_reason_code == msg::TagCh2DecisionResult::REASON_CURRENCY_INPUT_REFRESH;
     const bool input_refresh = message->recoverable_raw_cost_change &&
-      (restart_required || input_refresh_result_reason(message->reason));
+      (input_refresh_reason_code ||
+      (restart_required || input_refresh_result_reason(message->reason)));
     if (!input_refresh) {
       core_->record_tag_ch2_nonrefresh_failure();
       publishTagCh2DecisionCancel(msg::TagCh2DecisionCancel::REASON_REQUEST_INVALID,
