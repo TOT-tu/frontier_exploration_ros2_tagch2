@@ -1,5 +1,7 @@
 # frontier_exploration_ros2
 
+> TAG_CH2 thesis fork. Start with [development rules](AGENTS.md), [source provenance](TAG_CH2_PROVENANCE.md) and the [V6 method guide](https://github.com/TOT-tu/-tag_ch2_ws/blob/feature/ch2-v6-clean-rolling-exploration/TAG_CH2_V6_METHOD_AND_EXPERIMENTS.md). The badges and examples below describe upstream. Use the thesis runtime guide for controlled experiments.
+
 [![Contributors](https://img.shields.io/github/contributors/mertgulerx/frontier-exploration-ros2?style=for-the-badge)](https://github.com/mertgulerx/frontier-exploration-ros2/graphs/contributors)
 [![Stars](https://img.shields.io/github/stars/mertgulerx/frontier-exploration-ros2?style=for-the-badge)](https://github.com/mertgulerx/frontier-exploration-ros2/stargazers)
 [![Issues](https://img.shields.io/github/issues/mertgulerx/frontier-exploration-ros2?style=for-the-badge)](https://github.com/mertgulerx/frontier-exploration-ros2/issues)
@@ -286,7 +288,8 @@ rosdep install --from-paths src --ignore-src -r -y
 ```bash
 cd <your_workspace>
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select frontier_exploration_ros2
+export CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2
+colcon build --executor sequential --packages-select frontier_exploration_ros2
 ```
 
 <p align="right"><a href="#frontier_exploration_ros2">back to top</a></p>
@@ -2044,7 +2047,7 @@ Run package tests with:
 ```bash
 cd <your_workspace>
 source /opt/ros/jazzy/setup.bash
-colcon test --packages-select frontier_exploration_ros2
+colcon test --executor sequential --packages-select frontier_exploration_ros2
 colcon test-result --verbose
 ```
 
@@ -2126,8 +2129,9 @@ Please make sure the change:
 ```bash
 git checkout -b feature/my-change
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select frontier_exploration_ros2
-colcon test --packages-select frontier_exploration_ros2
+export CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2
+colcon build --executor sequential --packages-select frontier_exploration_ros2
+colcon test --executor sequential --packages-select frontier_exploration_ros2
 ```
 
 Then open a pull request with:

@@ -5,6 +5,10 @@ This repository is an independent development copy of
 It is used for master's-thesis integration work and is intentionally kept
 separate from the original benchmark checkout.
 
+## V6 development
+
+The thesis branch is `feature/ch2-v6-clean-rolling-exploration`. The upstream comparison checkout at `0d611801cfe152dbd5000cf0b1936783b8977bde` differs from the benchmark submodule below. Record the deployed Explorer revision separately for each experiment. See [the source audit](https://github.com/TOT-tu/-tag_ch2_ws/blob/feature/ch2-v6-clean-rolling-exploration/TAG_CH2_SOURCE_VERSION_AUDIT.md).
+
 ## Audited baseline
 
 - Original project: `frontier-exploration-ros2` by `mertgulerx`.
@@ -12,7 +16,7 @@ separate from the original benchmark checkout.
   `1992202ecbd464828bf6246c4c8128a799530795`.
 - Local independent import commit:
   `575296bccc84bd741548bb2d92fa227d22fee75b`.
-- Development branch: `tag-ch2-dev`.
+- Historical import branch: `tag-ch2-dev`.
 - Audited benchmark image:
   `autonomous-exploration-benchmark:jazzy-harmonic`.
 - Audited image ID:

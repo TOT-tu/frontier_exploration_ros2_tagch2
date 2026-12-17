@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: jazzy-tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: tag-ch2-jazzy-serial
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -24,8 +24,15 @@ jobs:
 
     env:
       ROS_DISTRO: jazzy
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      MAKEFLAGS: "-j2"
 
     steps:
+      - name: Verify build limits in the job container
+        run: |
+          test "$CMAKE_BUILD_PARALLEL_LEVEL" = 2
+          test "$MAKEFLAGS" = -j2
+
       - name: Checkout repository
         uses: actions/checkout@v5
 
@@ -47,7 +54,7 @@ jobs:
       - name: Build packages for testing
         run: |
           source /opt/ros/$ROS_DISTRO/setup.bash
-          colcon build \
+          colcon build --executor sequential \
             --event-handlers console_direct+ \
             --build-base build-core \
             --install-base install \
@@ -55,7 +62,7 @@ jobs:
             --packages-select frontier_exploration_ros2
 
           source install/setup.bash
-          colcon build \
+          colcon build --executor sequential \
             --event-handlers console_direct+ \
             --base-paths . plugin/frontier_exploration_ros2_rviz \
             --build-base build-all \
@@ -73,7 +80,7 @@ jobs:
           rviz_status=0
           results_status=0
 
-          colcon test \
+          colcon test --executor sequential \
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
             --build-base build-core \
@@ -81,7 +88,7 @@ jobs:
             --test-result-base test-results \
             --packages-select frontier_exploration_ros2 || core_status=$?
 
-          colcon test \
+          colcon test --executor sequential \
             --event-handlers console_direct+ \
             --return-code-on-test-failure \
             --base-paths . plugin/frontier_exploration_ros2_rviz \
