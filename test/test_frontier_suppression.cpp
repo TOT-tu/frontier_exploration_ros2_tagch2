@@ -226,6 +226,7 @@ TEST(FrontierSuppressionTests, MeaningfulProgressResetsTimeout)
     3, 2.0, 1.0, 90.0, 5.0, 0.5, 8, 4, 0.3});
 
   suppression.start_goal_progress_tracking(7, 0);
+  suppression.note_goal_progress(7, 0.0, 0);
   suppression.note_goal_progress(7, 10.0, 0);
   suppression.note_goal_progress(7, 9.4, 3'000'000'000);
   EXPECT_FALSE(suppression.mark_timeout_cancel_if_needed(7, 7'000'000'000));

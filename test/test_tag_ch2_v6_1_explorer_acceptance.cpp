@@ -242,6 +242,91 @@ struct ExplorerHarness
   }
 };
 
+TEST(TagCh2V61ExplorerAcceptance, V621CancelBoundary)
+{
+  for (int branch : {0, 1, 2}) {
+    ExplorerHarness h;
+    h.core->try_send_next_goal();
+    const auto first = h.make_ok_result();
+    h.deliver(first);
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    const int id = h.dispatches.front().dispatch_id;
+    auto gh = std::make_shared<FakeGoalHandle>();
+    h.core->goal_response_callback(id, gh, true, "");
+    auto feed = [&](int k) {
+        h.ros_ns += 500000000;
+        h.core->feedback_callback(3.0, k, {h.ros_ns, 1, 2, 0, 0});
+      };
+    for (int k = 0; k < 50; ++k) {feed(id - 1);}
+    for (int k = 0; k < 40; ++k) {feed(id);}
+    EXPECT_EQ(gh->cancel_calls, 0);
+    feed(id);
+    ASSERT_EQ(gh->cancel_calls, 1);
+    gh->pending_cancel(branch != 1, "");
+    for (int k = 0; k < 60; ++k) {feed(id);}
+    h.core->try_send_next_goal();
+    EXPECT_EQ(gh->cancel_calls, 1);
+    ASSERT_EQ(h.decision_ids.size(), 1U);
+    if (branch == 1) {continue;}
+    if (branch == 2) {
+      h.core->get_result_callback(id, 0, 0, "", "lost");
+      h.core->try_send_next_goal();
+      EXPECT_EQ(h.decision_ids.size(), 1U);
+      continue;
+    }
+    h.core->get_result_callback(id, action_msgs::msg::GoalStatus::STATUS_CANCELED, 0, "");
+    ASSERT_EQ(h.decision_ids.size(), 2U);
+    ASSERT_GT(h.latest_batch->batch_id, first.batch_id);
+    auto fresh = make_grid(14, 14, 0);
+    fresh.header.stamp.sec = h.ros_ns / 1000000000;
+    fresh.header.stamp.nanosec = h.ros_ns % 1000000000;
+    h.core->local_costmap = OccupancyGrid2d(fresh);
+    h.deliver(first);
+    EXPECT_EQ(h.dispatches.size(), 1U);
+    h.deliver(h.make_ok_result());
+    ASSERT_EQ(h.dispatches.size(), 2U);
+    EXPECT_EQ(h.dispatches[0].tag_ch2_navigation_opportunity_id,
+      h.dispatches[1].tag_ch2_navigation_opportunity_id);
+    EXPECT_GT(h.dispatches[1].tag_ch2_decision_attempt_index,
+      h.dispatches[0].tag_ch2_decision_attempt_index);
+    auto next = std::make_shared<FakeGoalHandle>();
+    h.core->goal_response_callback(h.dispatches.back().dispatch_id, next, true, "");
+    feed(h.dispatches.back().dispatch_id);
+    EXPECT_EQ(next->cancel_calls, 0);
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V621RecoveryGrace)
+{
+  NavigationProgress p;
+  for (int k = 0; k <= 70; ++k) {
+    int64_t t = 1000000000LL + k * 500000000LL;
+    EXPECT_EQ(p.update(t, 3, {t, 1, 2, 0, k < 40 ? 0 : k - 39}), k == 50);
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V621Continuity)
+{
+  for (int mode = 0; mode < 9; ++mode) {
+    NavigationProgress p;
+    for (int k = 1; k <= 100; ++k) {
+      int64_t t = k * 500000000LL;
+      NavigationProgress::Sample s{t, 0, 0, 0, 0};
+      double d = k == 1 ? 0 : 12;
+      if (mode == 0) {s.x = 0.1 * k;}
+      if (mode == 1) {s.yaw = 0.04 * k;}
+      if (mode == 2) {s.recoveries = k / 25; s.yaw = (k / 25) * 0.5;}
+      if (mode == 3) {s.stamp -= 600000000;}
+      if (mode == 4) {d = 0;}
+      if (mode == 5) {d = 12 - 0.05 * k;}
+      if (mode == 6 && k % 10 == 0) {d = NAN;}
+      if (mode == 7 && k % 12 < 4) {continue;}
+      if (mode == 8) {s.stamp = 0;}
+      ASSERT_FALSE(p.update(t, d, s)) << mode;
+    }
+  }
+}
+
 TEST(TagCh2V61ExplorerAcceptance, V618BPreemptionAndFinalBoundary)
 {
   ExplorerHarness h;

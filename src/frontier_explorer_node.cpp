@@ -1836,7 +1836,21 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
       if (!feedback) {
         return;
       }
-      core_->feedback_callback(feedback->distance_remaining, dispatch_id);
+      NavigationProgress::Sample sample{};
+      if (core_->is_full_plancost_strategy()) {
+        try {
+          const auto tf = tf_buffer_->lookupTransform(
+            "odom", params_.robot_base_frame, tf2::TimePointZero);
+          const auto & q = tf.transform.rotation;
+          sample = {rclcpp::Time(tf.header.stamp).nanoseconds(),
+            tf.transform.translation.x, tf.transform.translation.y,
+            std::atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)),
+            feedback->number_of_recoveries};
+        } catch (const tf2::TransformException &) {
+          // Missing odometry breaks the continuity window.
+        }
+      }
+      core_->feedback_callback(feedback->distance_remaining, dispatch_id, sample);
     };
 
   options.result_callback = [this, dispatch_id = request.dispatch_id](

@@ -1974,6 +1974,7 @@ void FrontierExplorerCore::goal_response_callback(
   } else {
     callbacks.log_info("Frontier goal accepted");
   }
+  navigation_progress_ = {};
   start_active_goal_progress_tracking();
 
   if (pending_cancel_reason.has_value()) {
@@ -2130,13 +2131,24 @@ void FrontierExplorerCore::get_result_callback(
   try_send_next_goal();
 }
 
-void FrontierExplorerCore::feedback_callback(double distance_remaining, int dispatch_id)
+void FrontierExplorerCore::feedback_callback(
+  double distance_remaining, int dispatch_id, NavigationProgress::Sample sample)
 {
   if (dispatch_id != current_dispatch_id) {
     // Ignore feedback from stale dispatches.
     return;
   }
 
+  if (exploration_enabled && is_full_plancost_strategy() &&
+    active_goal_kind == "tag_ch2_refinement" && goal_state == GoalLifecycleState::ACTIVE &&
+    goal_handle && !tag_ch2_preemption_pending_ && !cancel_request_in_progress &&
+    !pending_cancel_reason && navigation_progress_.update(callbacks.now_ns(), distance_remaining, sample))
+  {
+    frontier_snapshot.reset();
+    tag_ch2_preemption_pending_ = true;
+    request_active_goal_cancel("FULL_NAVIGATION_NO_PROGRESS");
+    return;
+  }
   note_active_goal_progress(distance_remaining);
 
   std::ostringstream oss;

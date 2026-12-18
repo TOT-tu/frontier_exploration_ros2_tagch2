@@ -16,6 +16,7 @@ limitations under the License.
 
 #pragma once
 
+#include "frontier_exploration_ros2/navigation_progress.hpp"
 #include <map>
 #include <chrono>
 #include <deque>
@@ -473,7 +474,9 @@ public:
     const std::string & error_message,
     const std::string & exception_text = "");
 
-  void feedback_callback(double distance_remaining, int dispatch_id);
+  NavigationProgress navigation_progress_;
+  void feedback_callback(double distance_remaining, int dispatch_id,
+    NavigationProgress::Sample sample = {});
   bool evaluate_active_goal_progress_timeout();
 
   void publish_frontier_markers(const FrontierSequence & frontiers);

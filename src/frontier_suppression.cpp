@@ -396,6 +396,9 @@ void FrontierSuppression::note_goal_progress(int dispatch_id, double distance_re
 
   auto & progress = *state_.active_goal_progress;
   progress.last_feedback_ns = now_ns;
+  if (!std::isfinite(distance_remaining) || distance_remaining <= 0.0) {
+    return;
+  }
   if (!progress.has_feedback) {
     // The first feedback sample seeds both "best seen" and "last meaningful progress" state.
     // From this point on, timeout decisions are based on actual navigation feedback.
