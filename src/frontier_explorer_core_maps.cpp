@@ -27,7 +27,7 @@ bool same_costmap_search_input(
   const std::optional<OccupancyGrid2d> & previous,
   const OccupancyGrid2d & next)
 {
-  if (!previous.has_value()) {
+  if (!previous.has_value() || !previous->valid() || !next.valid()) {
     return false;
   }
 
@@ -53,6 +53,12 @@ bool same_costmap_search_input(
 
 void FrontierExplorerCore::refresh_decision_map()
 {
+  if (is_full_plancost_strategy() && map && !valid_endpoint_grid(*map, params.global_frame)) {
+    endpoint_raw_map_.reset();
+    decision_map_dirty = true;
+    frontier_snapshot.reset();
+    return;
+  }
   if (!map.has_value()) {
     return;
   }
@@ -63,6 +69,10 @@ void FrontierExplorerCore::refresh_decision_map()
     decision_map_config(),
     decision_map_workspace);
   decision_map_msg = decision_map_workspace.optimized_map_msg;
+  if (is_full_plancost_strategy()) {
+    endpoint_raw_map_ = map;  // Immutable message used for this build, even on a cache hit.
+    endpoint_raw_generation_ = map_generation;
+  }
   if (
     !decision_map.has_value() ||
     previous_decision_map_msg != decision_map_msg ||
@@ -214,7 +224,8 @@ void FrontierExplorerCore::costmapCallback(const OccupancyGrid2d & map_msg)
     return;
   }
 
-  const bool costmap_changed = !same_costmap_search_input(costmap, map_msg);
+  const bool costmap_changed = !same_costmap_search_input(costmap, map_msg) ||
+    (is_full_plancost_strategy() && costmap->map().header.frame_id != map_msg.map().header.frame_id);
   costmap = map_msg;
 
   if (costmap_changed) {

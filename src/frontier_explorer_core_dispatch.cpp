@@ -182,6 +182,24 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
+  const auto wait_for_endpoint = [this](const FrontierSnapshot & state) {
+      if (!state.endpoint_input_invalid && !state.endpoint_excluded) {return false;}
+      const auto now = callbacks.steady_now_ns();
+      if (!all_blocked_since_ns_) {
+        all_blocked_since_ns_ = now;
+        callbacks.log_warn("FULL_ENDPOINT_WAIT: no verified endpoint");
+      }
+      if (tag_ch2_input_refresh_budget_exhausted(nullptr) ||
+        now - *all_blocked_since_ns_ >=
+        static_cast<int64_t>(params.tag_ch2_input_refresh_max_wall_time_s * 1.0e9))
+      {
+        stop_exploration_session(state.endpoint_input_invalid ?
+          "EXPLORATION_RECOVERY_EXHAUSTED:ENDPOINT_INPUT_INVALID" :
+          "EXPLORATION_RECOVERY_EXHAUSTED:NO_VERIFIED_ENDPOINT");
+      }
+      return true;
+    };
+  if (snapshot.frontiers.empty() && wait_for_endpoint(snapshot)) {return;}
   const FrontierSequence & frontiers = snapshot.frontiers;
   SuppressionFilterMetadata normal_suppression_metadata;
   FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
@@ -220,6 +238,7 @@ void FrontierExplorerCore::try_send_next_goal()
       return;
     }
 
+    if (escape_snapshot.frontiers.empty() && wait_for_endpoint(escape_snapshot)) {return;}
     SuppressionFilterMetadata escape_suppression_metadata;
     FrontierSequence escape_filtered_frontiers = filter_frontiers_for_suppression(
       escape_snapshot.frontiers, &escape_suppression_metadata);
@@ -498,7 +517,14 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
       blocked_endpoints_[point] = point;
     }
     callbacks.log_warn("Rejected TAG_CH2 frontier before unified dispatch: " + *cost_status);
-    cancel_tag_ch2_decision("TAG_CH2_SELECTED_FRONTIER_BLOCKED");
+    if (is_full_plancost_strategy() &&
+      (*cost_status == "GLOBAL_COST_UNVERIFIED" || *cost_status == "RAW_ENDPOINT_NOT_FREE"))
+    {
+      frontier_snapshot.reset();
+      cancel_tag_ch2_decision("TAG_CH2_" + *cost_status);
+    } else {
+      cancel_tag_ch2_decision("TAG_CH2_SELECTED_FRONTIER_BLOCKED");
+    }
     return false;
   }
   pending_tag_ch2_dispatch_context_ = TagCh2DispatchContext{
@@ -518,6 +544,7 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_pending_robot_pose_.reset();
   const bool dispatched = send_selected_frontier_goal(frontier, *current_pose, status, reason);
   if (dispatched) {
+    all_blocked_since_ns_.reset();
     // A trusted dispatch starts a fresh recovery window.  The lifetime query
     // budget remains owned by the online decision node and is never reset here.
     tag_ch2_input_refresh_failure_count_ = 0U;
@@ -533,9 +560,9 @@ bool FrontierExplorerCore::send_selected_frontier_goal(
   const std::string & status,
   const std::string & reason)
 {
-  // TAG_CH2 chooses the identity; Explorer owns the final safe pose, including
-  // the near-target adjustment and current-map/costmap checks.
-  const auto goal_pose = build_dispatch_goal_pose(frontier, current_pose, false);
+  // A FULL matrix prices the exact exported endpoint. Recheck it without moving it.
+  const auto goal_pose = build_dispatch_goal_pose(
+    frontier, current_pose, is_full_plancost_strategy());
   if (debug_outputs_enabled()) {
     callbacks.publish_selected_frontier_pose(goal_pose);
   }
@@ -821,12 +848,10 @@ bool FrontierExplorerCore::apply_block_feedback(
     removed = true;
   }
   // Count continuous starvation in steady time, not the number of map callbacks.
-  if (!sequence.empty()) {
-    all_blocked_since_ns_.reset();
-  } else if (removed) {
+  if (sequence.empty() && removed) {
     const auto now = callbacks.steady_now_ns();
     if (!all_blocked_since_ns_) {all_blocked_since_ns_ = now;}
-    if (now - *all_blocked_since_ns_ >=
+    if (tag_ch2_input_refresh_budget_exhausted(nullptr) || now - *all_blocked_since_ns_ >=
       static_cast<int64_t>(params.tag_ch2_input_refresh_max_wall_time_s * 1.0e9))
     {
       stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:ALL_ENDPOINTS_BLOCKED");
@@ -889,6 +914,8 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
 
   if (clear_maps) {
     map.reset();
+    endpoint_raw_map_.reset();
+    endpoint_raw_generation_ = -1;
     decision_map.reset();
     decision_map_msg.reset();
     decision_map_workspace = DecisionMapWorkspace{};
@@ -1714,6 +1741,7 @@ bool FrontierExplorerCore::send_pose_goal(
       if (occupied && ctx && is_full_plancost_strategy()) {
         blocked_endpoints_[frontier_position(*frontier)] = {position.x, position.y};
       }
+      if (ctx && is_full_plancost_strategy()) {frontier_snapshot.reset();}
       pending_tag_ch2_dispatch_context_.reset();
       return false;
     }

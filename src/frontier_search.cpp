@@ -21,6 +21,7 @@ limitations under the License.
 #include <deque>
 #include <cstdint>
 #include <limits>
+#include <sstream>
 
 namespace frontier_exploration_ros2
 {
@@ -467,6 +468,8 @@ std::optional<FrontierCandidate> build_frontier_candidate(
   double best_any_distance_sq = std::numeric_limits<double>::infinity();
   double best_far_distance_sq = std::numeric_limits<double>::infinity();
 
+  std::optional<std::pair<int, int>> old_any, old_far;
+  double old_any_distance = best_any_distance_sq, old_far_distance = best_far_distance_sq;
   for (auto * frontier_point : new_frontier) {
     // Candidate goal points are chosen from free, unblocked neighbors around frontier cells.
     for_each_neighbor(frontier_point, occupancy_map, frontier_cache, [&](FrontierPoint * neighbor) {
@@ -492,6 +495,32 @@ std::optional<FrontierCandidate> build_frontier_candidate(
 
       const auto world = context->world_point(neighbor->mapX, neighbor->mapY);
       const double centroid_distance_sq = squared_distance(world, frontier_centroid);
+      if (options.require_known_endpoint) {
+        const int col = neighbor->mapX, row = neighbor->mapY;
+        if (centroid_distance_sq < old_any_distance) {
+          old_any = {col, row};
+          old_any_distance = centroid_distance_sq;
+        }
+        const double dx = world.first - current_pose.position.x;
+        const double dy = world.second - current_pose.position.y;
+        if (apply_min_goal_distance && dx * dx + dy * dy >= min_goal_distance_sq &&
+          centroid_distance_sq < old_far_distance)
+        {
+          old_far = {col, row};
+          old_far_distance = centroid_distance_sq;
+        }
+        // Do not apply this rule to frontier detection: its neighbors include unknown cells.
+        const auto global = world_point_cost(costmap, world);
+        const bool raw_free = options.raw_map && options.raw_map->getCost(col, row) == 0;
+        const bool known = global && *global >= 0 && *global < options.occ_threshold;
+        if (!raw_free || !known) {
+          if (options.audit) {
+            options.audit->raw_rejections += !raw_free;
+            options.audit->global_rejections += !known;
+          }
+          return;
+        }
+      }
       if (centroid_distance_sq < best_any_distance_sq) {
         best_any_distance_sq = centroid_distance_sq;
         best_any_goal_point = world;
@@ -512,6 +541,24 @@ std::optional<FrontierCandidate> build_frontier_candidate(
   }
 
   const auto & goal_point = best_far_goal_point.has_value() ? best_far_goal_point : best_any_goal_point;
+  const auto original = old_far ? old_far : old_any;
+  if (options.audit && original && options.raw_map) {
+    const auto [col, row] = *original;
+    const auto old = occupancy_map.mapToWorld(col, row);
+    if (!goal_point || old != *goal_point) {
+      std::ostringstream line;
+      line << "old_cell=" << col << "," << row << " old_xy=" << old.first << "," << old.second
+           << " raw=" << options.raw_map->getCost(col, row)
+           << " global=" << world_point_cost(costmap, old).value_or(-2);
+      if (goal_point) {
+        const auto cell = occupancy_map.worldToMap(goal_point->first, goal_point->second);
+        line << " new_cell=" << cell.first << "," << cell.second
+             << " new_xy=" << goal_point->first << "," << goal_point->second
+             << " new_global=" << world_point_cost(costmap, *goal_point).value_or(-2);
+      } else {line << " NO_ELIGIBLE_ENDPOINT";}
+      options.audit->changes.push_back(line.str());
+    }
+  }
   if (!goal_point.has_value()) {
     // Cluster has no reachable free neighbor after cost filtering.
     return std::nullopt;
@@ -567,6 +614,22 @@ std::pair<int, int> find_free_with_cache(
   return {mx, my};
 }
 
+bool valid_endpoint_grid(const OccupancyGrid2d & grid, const std::string & frame)
+{
+  if (!grid.valid() || frame.empty()) {return false;}
+  const auto & m = grid.map();
+  const auto & i = m.info;
+  const auto & q = i.origin.orientation;
+  // OccupancyGrid2d projection assumes axis-aligned rasters. Never silently ignore rotation.
+  return m.header.frame_id == frame && i.width && i.height &&
+    i.width <= static_cast<unsigned>(std::numeric_limits<int>::max()) / i.height &&
+    m.data.size() == static_cast<size_t>(i.width) * i.height &&
+    std::isfinite(i.resolution) && i.resolution > 0 &&
+    std::isfinite(i.origin.position.x) && std::isfinite(i.origin.position.y) &&
+    std::abs(q.x) < 1e-9 && std::abs(q.y) < 1e-9 && std::abs(q.z) < 1e-9 &&
+    std::abs(std::abs(q.w) - 1.0) < 1e-9;
+}
+
 FrontierSearchResult get_frontier(
   const geometry_msgs::msg::Pose & current_pose,
   const OccupancyGrid2d & occupancy_map,
@@ -574,9 +637,38 @@ FrontierSearchResult get_frontier(
   const std::optional<OccupancyGrid2d> & local_costmap,
   double min_goal_distance,
   bool return_robot_cell,
-  const FrontierSearchOptions & options)
+  const FrontierSearchOptions & input)
 {
   (void)return_robot_cell;
+  FrontierSearchResult result;
+  auto options = input;
+  if (options.require_known_endpoint) {
+    options.audit = &result.eligibility;
+    const auto & raw = options.raw_map;
+    if (!raw || !valid_endpoint_grid(*raw, options.global_frame) ||
+      !valid_endpoint_grid(occupancy_map, options.global_frame) ||
+      !valid_endpoint_grid(costmap, options.global_frame) ||
+      raw->map().info != occupancy_map.map().info ||
+      raw->map().header.stamp != occupancy_map.map().header.stamp)
+    {
+      result.eligibility.invalid_input = true;
+      return result;
+    }
+  }
+
+  if (options.require_known_endpoint) {
+    // No overlap must not look like natural exhaustion. Translated grids are allowed.
+    const auto & a = occupancy_map.map().info;
+    const auto & b = costmap.map().info;
+    if (a.origin.position.x + a.width * double(a.resolution) <= b.origin.position.x ||
+      a.origin.position.y + a.height * double(a.resolution) <= b.origin.position.y ||
+      b.origin.position.x + b.width * double(b.resolution) <= a.origin.position.x ||
+      b.origin.position.y + b.height * double(b.resolution) <= a.origin.position.y)
+    {
+      result.eligibility.invalid_input = true;
+      return result;
+    }
+  }
 
   // Two-level BFS:
   // 1) map queue expands navigable map area
@@ -681,6 +773,12 @@ FrontierSearchResult get_frontier(
         options,
         &search_context);
 
+      if (options.require_known_endpoint &&
+        new_frontier.size() >= static_cast<size_t>(std::max(1, options.min_frontier_size_cells)))
+      {
+        ++result.eligibility.clusters;
+        if (!frontier_candidate) {++result.eligibility.excluded;}
+      }
       if (frontier_candidate.has_value()) {
         // Preserve discovery order to keep output deterministic for downstream policy.
         frontiers.push_back(*frontier_candidate);
@@ -718,7 +816,6 @@ FrontierSearchResult get_frontier(
     set_classification(point, PointClassification::MapClosed);
   }
 
-  FrontierSearchResult result;
   result.frontiers = std::move(frontiers);
   result.robot_map_cell = {mx, my};
   return result;

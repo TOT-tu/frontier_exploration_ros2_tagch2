@@ -230,6 +230,12 @@ FrontierSearchOptions FrontierExplorerCore::frontier_search_options() const
   options.occ_threshold = params.occ_threshold;
   options.min_frontier_size_cells = params.min_frontier_size_cells;
   options.candidate_min_goal_distance_m = params.frontier_candidate_min_goal_distance_m;
+  options.require_known_endpoint =
+    params.tag_ch2_decision_mode == "tag_ch2_refinement" && is_full_plancost_strategy();
+  if (options.require_known_endpoint) {
+    options.global_frame = params.global_frame;
+    if (endpoint_raw_generation_ == map_generation) {options.raw_map = endpoint_raw_map_;}
+  }
   return options;
 }
 

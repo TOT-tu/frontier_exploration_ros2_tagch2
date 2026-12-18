@@ -348,6 +348,8 @@ struct FrontierSnapshot
   int local_costmap_generation{0};
   std::pair<int, int> robot_map_cell{0, 0};
   double min_goal_distance{0.0};
+  bool endpoint_input_invalid{false};
+  size_t endpoint_excluded{0};
 };
 
 // Bit flags used while exploring map/frontier queues.

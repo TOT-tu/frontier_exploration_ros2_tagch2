@@ -508,6 +508,8 @@ public:
   // Latest map/costmap snapshots and monotonic generation counters.
   std::optional<OccupancyGrid2d> map;
   std::optional<OccupancyGrid2d> decision_map;
+  std::optional<OccupancyGrid2d> endpoint_raw_map_;
+  int endpoint_raw_generation_{-1};
   nav_msgs::msg::OccupancyGrid::SharedPtr decision_map_msg;
   DecisionMapWorkspace decision_map_workspace;
   std::optional<OccupancyGrid2d> costmap;

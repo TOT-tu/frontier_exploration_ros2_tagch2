@@ -210,10 +210,10 @@ bool FrontierExplorerCore::frontier_snapshot_matches(
   const std::pair<int, int> & robot_map_cell,
   double min_goal_distance) const
 {
-  // Snapshot reuse follows the actual frontier-search inputs. Raw map generation may advance
-  // without changing decision_map output, so decision_map_generation is the map-side key.
+  // FULL also consumes the raw map, even if optimization hid a changed cell.
   return (
     snapshot.has_value() &&
+    (!is_full_plancost_strategy() || snapshot->map_generation == map_generation) &&
     snapshot->decision_map_generation == decision_map_generation &&
     snapshot->costmap_generation == costmap_generation &&
     snapshot->local_costmap_generation == local_costmap_generation &&
@@ -255,7 +255,21 @@ FrontierSnapshot FrontierExplorerCore::get_frontier_snapshot(
   const geometry_msgs::msg::Pose & current_pose,
   double min_goal_distance)
 {
-  if (!decision_map.has_value() || decision_map_dirty) {
+  const bool strict = is_full_plancost_strategy() &&
+    params.tag_ch2_decision_mode == "tag_ch2_refinement";
+  if (strict) {
+    if (!map || !costmap || !valid_endpoint_grid(*map, params.global_frame) ||
+      !valid_endpoint_grid(*costmap, params.global_frame))
+    {
+      FrontierSnapshot invalid;
+      invalid.endpoint_input_invalid = true;
+      return invalid;
+    }
+    commit_deferred_costmap_search_input_updates();
+  }
+  if (!decision_map.has_value() || decision_map_dirty ||
+    (strict && endpoint_raw_generation_ != map_generation))
+  {
     if (!map.has_value()) {
       throw std::logic_error("Decision map is not initialized");
     }
@@ -283,6 +297,18 @@ FrontierSnapshot FrontierExplorerCore::get_frontier_snapshot(
 
   FrontierSnapshot snapshot;
   // Convert low-level search output into policy-facing representation + cache key metadata.
+  const auto & audit = search_result.eligibility;
+  snapshot.endpoint_input_invalid = audit.invalid_input;
+  snapshot.endpoint_excluded = audit.excluded;
+  if (strict && (audit.clusters || audit.invalid_input)) {
+    std::ostringstream summary;
+    summary << "FULL_ENDPOINTS map=" << map_generation << " global=" << costmap_generation
+            << " invalid=" << audit.invalid_input << " clusters=" << audit.clusters
+            << " excluded=" << audit.excluded << " raw_rejections=" << audit.raw_rejections
+            << " global_rejections=" << audit.global_rejections;
+    for (const auto & change : audit.changes) {summary << " [" << change << "]";}
+    callbacks.log_info(summary.str());
+  }
   snapshot.frontiers = to_frontier_sequence(search_result.frontiers);
   snapshot.signature = frontier_signature(snapshot.frontiers);
   snapshot.map_generation = map_generation;
@@ -475,6 +501,16 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
     detail::LocalGrid grid(local_costmap, params.global_frame, callbacks);
     failure = grid.veto(point, params.occ_threshold, &trace, occupied);
   }
+  const bool strict = is_full_plancost_strategy() && params.tag_ch2_decision_mode == "tag_ch2_refinement";
+  if (!failure && strict && (!costmap || !valid_endpoint_grid(*costmap, params.global_frame))) {
+    failure = "GLOBAL_GRID_INVALID";
+  }
+  if (!failure && strict && (std::string(phase) == "selected" || std::string(phase) == "dispatch") &&
+    (!map || !valid_endpoint_grid(*map, params.global_frame) ||
+    world_point_cost(map, point).value_or(-1) != 0))
+  {
+    failure = "RAW_ENDPOINT_NOT_FREE";
+  }
   if (!failure && callbacks.lookup_grid_tf &&
     (!costmap || !costmap->valid() || costmap->map().header.frame_id != params.global_frame))
   {
@@ -482,7 +518,7 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
   }
   if (!failure) {
     const auto global = world_point_cost(costmap, point);
-    if (callbacks.lookup_grid_tf && (!global || *global < 0)) {
+    if ((strict || callbacks.lookup_grid_tf) && (!global || *global < 0)) {
       failure = "GLOBAL_COST_UNVERIFIED";
     } else if (global && *global >= params.occ_threshold) {
       failure = "Current frontier target is blocked in global costmap (cost=" +
