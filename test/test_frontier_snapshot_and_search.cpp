@@ -47,6 +47,8 @@ nav_msgs::msg::OccupancyGrid build_grid(int width, int height, int default_value
 {
   // Builds compact synthetic occupancy/cost grids for deterministic unit scenarios.
   nav_msgs::msg::OccupancyGrid msg;
+  msg.header.frame_id = "map";
+  msg.header.stamp.sec = 10;
   msg.info.width = static_cast<uint32_t>(width);
   msg.info.height = static_cast<uint32_t>(height);
   msg.info.resolution = 1.0;

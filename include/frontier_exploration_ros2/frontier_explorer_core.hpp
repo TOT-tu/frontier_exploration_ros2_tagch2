@@ -16,6 +16,7 @@ limitations under the License.
 
 #pragma once
 
+#include <map>
 #include <chrono>
 #include <deque>
 #include <cstddef>
@@ -29,6 +30,7 @@ limitations under the License.
 #include <vector>
 
 #include <geometry_msgs/msg/pose.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 
 #include "frontier_exploration_ros2/frontier_suppression.hpp"
@@ -227,6 +229,8 @@ struct FrontierExplorerCoreCallbacks
     const std::optional<OccupancyGrid2d> &,
     double,
     bool)> frontier_search;
+  std::function<std::optional<geometry_msgs::msg::TransformStamped>(
+    const std::string &, const std::string &, int64_t)> lookup_grid_tf;
 };
 
 // Stateful exploration controller independent from ROS transport details.
@@ -332,6 +336,16 @@ public:
   bool frontier_exists_in_set(
     const std::optional<FrontierLike> & frontier,
     const FrontierSequence & frontiers) const;
+
+  std::optional<std::string> active_endpoint_cost_status() const;
+
+  std::optional<std::string> endpoint_cost_status(
+    const std::pair<double, double> & point, const char * phase,
+    uint64_t decision = 0, uint64_t batch = 0, bool * occupied = nullptr) const;
+
+  using FeedbackPoint = std::pair<double, double>;
+  std::map<FeedbackPoint, FeedbackPoint> blocked_endpoints_;
+  std::optional<int64_t> all_blocked_since_ns_;
 
   std::optional<std::string> frontier_cost_status(
     const std::optional<FrontierLike> & frontier) const;
@@ -662,6 +676,7 @@ private:
   bool suppression_enabled() const;
   bool suppression_runtime_active(int64_t now_ns) const;
   bool should_return_to_start_when_all_frontiers_suppressed() const;
+  bool apply_block_feedback(FrontierSequence & sequence, SuppressionFilterMetadata & metadata);
   FrontierSequence filter_frontiers_for_suppression(
     const FrontierSequence & frontiers,
     SuppressionFilterMetadata * metadata = nullptr);

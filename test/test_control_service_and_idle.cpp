@@ -48,6 +48,43 @@ namespace frontier_exploration_ros2
 class FrontierExplorerNodeTestAccess
 {
 public:
+  static void check_grid_time(FrontierExplorerNode & node)
+  {
+    auto & core = *node.core_;
+    auto now = node.get_clock()->now();
+    auto stamp = now - rclcpp::Duration::from_seconds(0.2);
+    nav_msgs::msg::OccupancyGrid grid;
+    grid.header.stamp = stamp;
+    grid.header.frame_id = "map";
+    grid.info.width = grid.info.height = 10;
+    grid.info.resolution = 1;
+    grid.info.origin.orientation.w = 1;
+    grid.data.assign(100, 0);
+    core.costmap = OccupancyGrid2d(grid);
+    grid.header.frame_id = "odom";
+    grid.data[21] = 97;
+    core.local_costmap = OccupancyGrid2d(grid);
+    geometry_msgs::msg::TransformStamped tf;
+    tf.header.frame_id = "map";
+    tf.child_frame_id = "odom";
+    tf.header.stamp = stamp;
+    tf.transform.translation.x = 1;
+    tf.transform.rotation.w = 1;
+    ASSERT_TRUE(node.tf_buffer_->setTransform(tf, "fixture"));
+    tf.header.stamp = now;
+    tf.transform.translation.x = 0;
+    ASSERT_TRUE(node.tf_buffer_->setTransform(tf, "fixture"));
+    const auto blocked = core.endpoint_cost_status({2.5, 2.5}, "test");
+    ASSERT_TRUE(blocked);
+    EXPECT_NE(blocked->find("cost=97"), std::string::npos);
+    grid.header.stamp = now;
+    core.local_costmap = OccupancyGrid2d(grid);
+    EXPECT_FALSE(core.endpoint_cost_status({2.5, 2.5}, "test"));
+    grid.header.frame_id = "missing";
+    core.local_costmap = OccupancyGrid2d(grid);
+    EXPECT_EQ(core.endpoint_cost_status({2.5, 2.5}, "test"), "LOCAL_TF_UNAVAILABLE");
+  }
+
   static void arm_tag_ch2_decision(
     FrontierExplorerNode & node,
     const msg::TagCh2FrontierBatch & batch,
@@ -70,6 +107,8 @@ public:
     request_pose.orientation.w = 1.0;
     node.core_->tag_ch2_pending_robot_pose_ = request_pose;
     nav_msgs::msg::OccupancyGrid map_msg;
+    map_msg.header.frame_id = "map";
+    map_msg.header.stamp = node.get_clock()->now();
     map_msg.info.width = 10U;
     map_msg.info.height = 10U;
     map_msg.info.resolution = 1.0;
@@ -902,6 +941,12 @@ protected:
   rclcpp::Node::SharedPtr helper_node_;
   std::shared_ptr<FrontierExplorerNode> node_;
 };
+
+TEST_F(FrontierControlNodeTests, GridLookupUsesMapStampAndInverseDirection)
+{
+  create_node(false);
+  FrontierExplorerNodeTestAccess::check_grid_time(*node_);
+}
 
 TEST_F(FrontierControlNodeTests, FrontierExhaustedBoundaryPublishedOncePerEpisode)
 {

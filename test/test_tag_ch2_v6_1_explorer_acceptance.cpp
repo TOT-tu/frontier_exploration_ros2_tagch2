@@ -38,6 +38,7 @@ nav_msgs::msg::OccupancyGrid make_grid(int width, int height, int8_t value)
 {
   nav_msgs::msg::OccupancyGrid g;
   g.header.frame_id = "map";
+  g.header.stamp.sec = 1;
   g.info.width = static_cast<uint32_t>(width);
   g.info.height = static_cast<uint32_t>(height);
   g.info.resolution = 1.0;
@@ -238,6 +239,90 @@ struct ExplorerHarness
     }
   }
 };
+
+TEST(TagCh2V61ExplorerAcceptance, DispatchVetoWaitsUntilRecoveryDeadline)
+{
+  ExplorerHarness h;
+  h.set_custom_search([](const geometry_msgs::msg::Pose &) {
+      FrontierSearchResult sr;
+      FrontierCandidate c{{8.0, 5.0}, {8.0, 5.0}, 8};
+      c.center_cell = {8, 5};
+      sr.frontiers.push_back(c);
+      return sr;
+    });
+  int waits = 0;
+  h.core->callbacks.wait_for_action_server = [&](double) {
+      ++waits;
+      h.core->local_costmap = OccupancyGrid2d(make_grid(14, 14, 97));
+      return true;
+    };
+  h.core->try_send_next_goal();
+  ASSERT_EQ(h.decision_ids.size(), 1U);
+  h.deliver(h.make_ok_result());
+  ASSERT_EQ(waits, 1);
+  h.core->try_send_next_goal();
+  h.steady_ns += 7999999999LL;
+  h.core->try_send_next_goal();
+  EXPECT_TRUE(h.core->exploration_enabled);
+  ++h.steady_ns;
+  h.core->try_send_next_goal();
+  EXPECT_FALSE(h.core->exploration_enabled);
+  EXPECT_EQ(h.decision_ids.size(), 1U);
+  EXPECT_TRUE(h.dispatches.empty());
+  EXPECT_FALSE(h.exploration_completed);
+}
+
+TEST(TagCh2V61ExplorerAcceptance, FeedbackReselectsAndReleases)
+{
+  for (const auto * mode : {"FULL_PLANCOST_DP_V1", "FULL_PLANCOST_DA_V1",
+      "FULL_PLANCOST_DIRECTION_V1", "FULL_PLANCOST_DA_DIRECTION_V1"}) {
+    ExplorerHarness h(mode);
+    h.set_custom_search([](const geometry_msgs::msg::Pose &) {
+        FrontierSearchResult sr;
+        for (int x : {7, 9}) {
+          FrontierCandidate c{{double(x), 5.0}, {double(x), 5.0}, 8};
+          c.center_cell = {x, 5};
+          sr.frontiers.push_back(c);
+        }
+        return sr;
+      });
+    auto grid = make_grid(14, 14, 0);
+    auto update = [&]() {
+        grid.header.stamp.nanosec++;
+        ++h.ros_ns;
+        h.core->local_costmap = OccupancyGrid2d(grid);
+        h.core->try_send_next_goal();
+      };
+    grid.data[77] = -1;
+    update();
+    ASSERT_EQ(h.decision_ids.size(), 1U);
+    h.deliver(h.make_ok_result());
+    ASSERT_TRUE(h.dispatches.empty());
+    grid.data[77] = 97;
+    update();
+    ASSERT_EQ(h.requested_sequences.back().size(), 2U);
+    ASSERT_EQ(h.decision_ids.size(), 2U);
+    h.deliver(h.make_ok_result());
+    grid.data[79] = 97;
+    update();
+    ASSERT_EQ(h.decision_ids.size(), 3U);
+    ASSERT_EQ(h.requested_sequences.back().size(), 1U);
+    ASSERT_EQ(h.latest_batch->candidates.size(), 1U);
+    EXPECT_EQ(h.latest_batch->candidates.front().center_cell_x, 9);
+    h.deliver(h.make_ok_result());
+    for (int i = 0; i < 84; ++i) {update();}
+    EXPECT_EQ(h.decision_ids.size(), 3U);
+    EXPECT_FALSE(h.exploration_completed);
+    EXPECT_TRUE(h.dispatches.empty());
+    grid.data[77] = 0;
+    update();
+    ASSERT_EQ(h.decision_ids.size(), 4U);
+    ASSERT_EQ(h.requested_sequences.back().size(), 1U);
+    EXPECT_EQ(h.latest_batch->candidates.front().center_cell_x, 7);
+    h.deliver(h.make_ok_result());
+    EXPECT_EQ(h.dispatches.size(), 1U);
+  }
+}
 
 TEST(TagCh2V61ExplorerAcceptance, D01_To_D14_IdentityAndTypedRouting)
 {

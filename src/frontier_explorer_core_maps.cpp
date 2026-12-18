@@ -195,7 +195,7 @@ void FrontierExplorerCore::costmapCallback(const OccupancyGrid2d & map_msg)
     pending_costmap_search_input_update = true;
 
     const auto active_goal_cost_status = params.goal_skip_on_blocked_goal ?
-      frontier_cost_status(active_goal_frontier) : std::optional<std::string>{};
+      active_endpoint_cost_status() : std::optional<std::string>{};
 
     if (active_goal_cost_status.has_value()) {
       active_goal_blocked_reason = *active_goal_cost_status;
@@ -235,7 +235,7 @@ void FrontierExplorerCore::localCostmapCallback(const OccupancyGrid2d & map_msg)
     pending_local_costmap_search_input_update = true;
 
     const auto active_goal_cost_status = params.goal_skip_on_blocked_goal ?
-      frontier_cost_status(active_goal_frontier) : std::optional<std::string>{};
+      active_endpoint_cost_status() : std::optional<std::string>{};
 
     if (active_goal_cost_status.has_value()) {
       active_goal_blocked_reason = *active_goal_cost_status;

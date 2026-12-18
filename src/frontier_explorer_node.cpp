@@ -497,6 +497,17 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     };
+  callbacks.lookup_grid_tf = [this](
+    const std::string & target, const std::string & source, int64_t stamp_ns)
+    -> std::optional<geometry_msgs::msg::TransformStamped> {
+      try {
+        return tf_buffer_->lookupTransform(
+          target, source, tf2::TimePoint(std::chrono::nanoseconds(stamp_ns)),
+          tf2::durationFromSec(0.05));
+      } catch (const tf2::TransformException &) {
+        return std::nullopt;
+      }
+    };
   callbacks.get_current_pose = [this]() {return this->getCurrentPose();};
   callbacks.get_current_pose_metadata = [this]() {return last_robot_pose_metadata_;};
   callbacks.wait_for_action_server = [this](double timeout_sec) {

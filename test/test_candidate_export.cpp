@@ -59,6 +59,8 @@ geometry_msgs::msg::Pose pose(double x = 1.0, double y = 1.0)
 nav_msgs::msg::OccupancyGrid grid(int value = 0)
 {
   nav_msgs::msg::OccupancyGrid result;
+  result.header.frame_id = "map";
+  result.header.stamp.sec = 7;
   result.info.width = 20U;
   result.info.height = 20U;
   result.info.resolution = 1.0;

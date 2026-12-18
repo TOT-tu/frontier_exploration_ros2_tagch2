@@ -28,6 +28,8 @@ geometry_msgs::msg::Pose make_pose(double x, double y, double yaw)
 nav_msgs::msg::OccupancyGrid make_grid(int width, int height, int8_t value)
 {
   nav_msgs::msg::OccupancyGrid g;
+  g.header.frame_id = "map";
+  g.header.stamp.sec = 1;
   g.info.width = static_cast<uint32_t>(width); g.info.height = static_cast<uint32_t>(height);
   g.info.resolution = 1.0; g.info.origin.orientation.w = 1.0;
   g.data.assign(static_cast<std::size_t>(width * height), value);
@@ -81,6 +83,128 @@ std::unique_ptr<FrontierExplorerCore> make_core(
   core->costmap = OccupancyGrid2d(costs);
   core->local_costmap = OccupancyGrid2d(costs);
   return core;
+}
+
+using GridTf = geometry_msgs::msg::TransformStamped;
+
+GridTf map_to_odom(double x)
+{
+  GridTf tf;
+  tf.header.frame_id = "odom";
+  tf.child_frame_id = "map";
+  tf.header.stamp.sec = 1;
+  tf.transform.translation.x = x;
+  tf.transform.rotation.w = 1;
+  return tf;
+}
+
+TEST(UnifiedNavigationDispatch, LocalGridUsesStampedTransformBeforeDispatch)
+{
+  for (int mode : {0, 1, 2, 3}) {
+    auto capture = std::make_shared<DispatchCapture>();
+    FrontierSequence selected;
+    auto core = make_core(true, capture, selected, make_pose(4, 4, 0));
+    core->try_send_next_goal();
+    ASSERT_FALSE(selected.empty());
+    const auto pt = selected.front().goal_point.value();
+    auto m = make_grid(14, 14, 0);
+    m.header.frame_id = "odom";
+    const auto cell = OccupancyGrid2d(m).worldToMap(pt.first, pt.second);
+    auto & raw = m.data.at(cell.second * 14 + cell.first);
+    auto & transformed = m.data.at(cell.second * 14 + cell.first + 1);
+    raw = mode == 0 ? 97 : 0;
+    transformed = mode == 1 ? 97 : 0;
+    core->local_costmap = OccupancyGrid2d(m);
+    int calls = 0;
+    core->callbacks.lookup_grid_tf = [&](const std::string & to, const std::string & from,
+      int64_t stamp) -> std::optional<GridTf> {
+        EXPECT_EQ(to, "odom");
+        EXPECT_EQ(from, "map");
+        EXPECT_EQ(stamp, 1000000000LL);
+        ++calls;
+        if (mode == 2 || (mode == 3 && calls > 1)) {return std::nullopt;}
+        return map_to_odom(1);
+      };
+    std::string log;
+    core->callbacks.log_info = [&](const std::string & s) {log += s;};
+    geometry_msgs::msg::PoseStamped goal;
+    goal.header.frame_id = "map";
+    goal.pose.position.x = pt.first;
+    goal.pose.position.y = pt.second;
+    EXPECT_EQ(core->accept_tag_ch2_decision(
+      1, 0, goal, "ONLINE_SELECTED", "test", "session", 42, 0), mode == 0);
+    EXPECT_EQ(capture->dispatched, mode == 0);
+    EXPECT_NE(log.find("decision=1 batch=42"), std::string::npos);
+    EXPECT_NE(log.find(mode >= 2 ? "LOCAL_TF_UNAVAILABLE" :
+      (mode == 1 ? "cost=97" : "cost=0")), std::string::npos);
+    if (mode == 3) {EXPECT_NE(log.find("phase=dispatch"), std::string::npos);}
+  }
+}
+
+TEST(UnifiedNavigationDispatch, LocalGridRotationBoundsAndFailureStates)
+{
+  auto capture = std::make_shared<DispatchCapture>();
+  FrontierSequence unused;
+  auto core = make_core(false, capture, unused, make_pose(4, 4, 0));
+  auto m = make_grid(14, 14, 0);
+  m.header.frame_id = "odom";
+  core->params.occ_threshold = 65;
+  auto tf = map_to_odom(10);
+  tf.transform.rotation = make_pose(0, 0, 1.5707963267948966).orientation;
+  core->callbacks.lookup_grid_tf = [&](auto &, auto &, int64_t) {return tf;};
+  auto check = [&]() {
+      core->local_costmap = OccupancyGrid2d(m);
+      return core->endpoint_cost_status({2.5, 3.5}, "test").value_or("PASS");
+    };
+  m.data[2 * 14 + 6] = 65;
+  EXPECT_NE(check().find("cost=65"), std::string::npos);
+  m.data[2 * 14 + 6] = -1;
+  EXPECT_EQ(check(), "LOCAL_COST_UNKNOWN_OR_INVALID");
+  tf.header.stamp.nanosec = 1;
+  EXPECT_EQ(check(), "LOCAL_TF_INVALID");
+  tf = map_to_odom(100);
+  EXPECT_EQ(check(), "PASS");
+  EXPECT_EQ(core->endpoint_cost_status({100, 100}, "test"), "GLOBAL_COST_UNVERIFIED");
+  m.header.frame_id = "map";
+  m.data[3 * 14 + 2] = 64;
+  EXPECT_EQ(check(), "PASS");
+  m.header.frame_id.clear();
+  EXPECT_EQ(check(), "LOCAL_GRID_INVALID");
+  m.header.frame_id = "map";
+  m.header.stamp.sec = 2;
+  EXPECT_EQ(check(), "LOCAL_GRID_STALE_OR_FUTURE");
+  core->callbacks.now_ns = [] {return 3000000001LL;};
+  EXPECT_EQ(check(), "LOCAL_GRID_STALE_OR_FUTURE");
+}
+
+TEST(UnifiedNavigationDispatch, ActiveCheckTracksTransformedAdjustedGoalForBothPolicies)
+{
+  for (bool tag : {false, true}) {
+    auto capture = std::make_shared<DispatchCapture>();
+    FrontierSequence unused;
+    const auto pose = make_pose(4, 4, 0);
+    auto core = make_core(tag, capture, unused, pose, 2.0);
+    core->params.goal_skip_on_blocked_goal = true;
+    core->callbacks.lookup_grid_tf = [](auto &, auto &, int64_t) {return map_to_odom(1);};
+    auto m = make_grid(14, 14, 0);
+    m.header.frame_id = "odom";
+    core->local_costmap = OccupancyGrid2d(m);
+    const FrontierLike near{{4.1, 4.1}, {4.1, 4.1}, 10};
+    ASSERT_TRUE(tag ? core->send_selected_frontier_goal(near, pose, "ONLINE_SELECTED", "test") :
+      core->send_frontier_goal({near}, pose, "test", false));
+    ASSERT_TRUE(capture->dispatched);
+    const auto & p = capture->request.goal_pose.pose.position;
+    ASSERT_GT(std::hypot(p.x - 4.1, p.y - 4.1), 1.0);
+    auto handle = std::make_shared<TestGoalHandle>();
+    core->goal_response_callback(core->current_dispatch_id, handle, true, "");
+    const auto cell = OccupancyGrid2d(m).worldToMap(p.x, p.y);
+    m.data.at(cell.second * 14 + cell.first) = 97;
+    core->localCostmapCallback(OccupancyGrid2d(m));
+    EXPECT_FALSE(handle->cancel_callback);
+    m.data.at(cell.second * 14 + cell.first + 1) = 97;
+    core->localCostmapCallback(OccupancyGrid2d(m));
+    EXPECT_TRUE(handle->cancel_callback);
+  }
 }
 
 TEST(UnifiedNavigationDispatch, TagAndOriginalUseSameProductionGoalBuilder)

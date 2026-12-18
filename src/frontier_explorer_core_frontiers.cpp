@@ -19,6 +19,8 @@ limitations under the License.
 #include "frontier_explorer_core_detail.hpp"
 #include "frontier_exploration_ros2/mrtsp_solver.hpp"
 
+#include "frontier_local_grid.hpp"
+
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -452,24 +454,47 @@ std::optional<std::string> FrontierExplorerCore::frontier_cost_status(
     return std::nullopt;
   }
 
-  const auto goal_point = frontier_position(*frontier);
+  return endpoint_cost_status(frontier_position(*frontier), "frontier");
+}
 
-  const auto local_cost = world_point_cost(local_costmap, goal_point);
-  if (local_cost.has_value() && *local_cost >= params.occ_threshold) {
-    // Local map blocks have priority because they are most immediate for controller safety.
-    return std::string(
-      "Current frontier target is blocked in local costmap (cost=") +
-      std::to_string(*local_cost) + ")";
+std::optional<std::string> FrontierExplorerCore::active_endpoint_cost_status() const
+{
+  const auto target = active_goal_target_point();
+  return target ? endpoint_cost_status(*target, "active") : std::nullopt;
+}
+
+std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
+  const std::pair<double, double> & point, const char * phase,
+  uint64_t decision, uint64_t batch, bool * occupied) const
+{
+  std::ostringstream trace;
+  trace << "FRONTIER_GRID_CHECK phase=" << phase << " decision=" << decision
+        << " batch=" << batch << " current_dispatch=" << current_dispatch_id;
+  std::optional<std::string> failure;
+  if (local_costmap || callbacks.lookup_grid_tf) {
+    detail::LocalGrid grid(local_costmap, params.global_frame, callbacks);
+    failure = grid.veto(point, params.occ_threshold, &trace, occupied);
   }
-
-  const auto global_cost = world_point_cost(costmap, goal_point);
-  if (global_cost.has_value() && *global_cost >= params.occ_threshold) {
-    return std::string(
-      "Current frontier target is blocked in global costmap (cost=") +
-      std::to_string(*global_cost) + ")";
+  if (!failure && callbacks.lookup_grid_tf &&
+    (!costmap || !costmap->valid() || costmap->map().header.frame_id != params.global_frame))
+  {
+    failure = "GLOBAL_GRID_FRAME_INVALID";
   }
-
-  return std::nullopt;
+  if (!failure) {
+    const auto global = world_point_cost(costmap, point);
+    if (callbacks.lookup_grid_tf && (!global || *global < 0)) {
+      failure = "GLOBAL_COST_UNVERIFIED";
+    } else if (global && *global >= params.occ_threshold) {
+      failure = "Current frontier target is blocked in global costmap (cost=" +
+        std::to_string(*global) + ")";
+    }
+    trace << " global_cost=" << (global ? std::to_string(*global) : "OUTSIDE");
+  }
+  if (callbacks.log_info &&
+    (failure || (std::string(phase) != "frontier" && std::string(phase) != "active"))) {
+    callbacks.log_info(trace.str() + " result=" + failure.value_or("PASS"));
+  }
+  return failure;
 }
 
 geometry_msgs::msg::PoseStamped FrontierExplorerCore::build_goal_pose(
@@ -534,7 +559,8 @@ geometry_msgs::msg::PoseStamped FrontierExplorerCore::build_dispatch_goal_pose(
     return fallback_goal_pose;
   }
 
-  const auto is_dispatch_cell_eligible = [this, &current_pose, &target_point](int map_x, int map_y) {
+  const detail::LocalGrid local(local_costmap, params.global_frame, callbacks);
+  const auto is_dispatch_cell_eligible = [this, &current_pose, &target_point, &local](int map_x, int map_y) {
       if (map->getCost(map_x, map_y) != static_cast<int>(OccupancyGrid2d::CostValues::FreeSpace)) {
         return false;
       }
@@ -554,8 +580,9 @@ geometry_msgs::msg::PoseStamped FrontierExplorerCore::build_dispatch_goal_pose(
         return false;
       }
 
-      const auto local_cost = world_point_cost(local_costmap, world_point);
-      if (local_cost.has_value() && *local_cost >= params.occ_threshold) {
+      if ((local_costmap || callbacks.lookup_grid_tf) &&
+        local.veto(world_point, params.occ_threshold))
+      {
         return false;
       }
 
