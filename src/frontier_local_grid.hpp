@@ -1,6 +1,9 @@
 #pragma once
 
 #include "frontier_exploration_ros2/frontier_explorer_core.hpp"
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -14,7 +17,7 @@ public:
   using Point = std::pair<double, double>;
   LocalGrid(
     const std::optional<OccupancyGrid2d> & grid, const std::string & source,
-    const FrontierExplorerCoreCallbacks & cb)
+    const FrontierExplorerCoreCallbacks & cb, bool sync_active = false)
   : grid_(grid), source_(source)
   {
     if (!grid || !grid->valid()) {error_ = "LOCAL_GRID_MISSING"; return;}
@@ -32,6 +35,27 @@ public:
       error_ = "LOCAL_GRID_INVALID"; return;
     }
     origin_yaw_ = yaw(i.origin.orientation);
+    // Only an already active FULL frontier can wait for one observed clock tick.
+    // Never synthesize ROS time or change the grid/TF stamp. The node serializes
+    // goal callbacks, so no second scheduler or pending cancellation is needed.
+    constexpr int64_t max_lead_ns = 10000000;
+    if (sync_active && now_ > 0 && stamp_ > now_ && stamp_ - now_ <= max_lead_ns) {
+      using Clock = std::chrono::steady_clock;
+      const auto start = Clock::now();
+      const auto deadline = start + std::chrono::milliseconds(20);
+      initial_now_ = now_;
+      while (now_ < stamp_) {
+        const auto previous = now_;
+        now_ = cb.now_ns();
+        const auto observed = Clock::now();
+        waited_us_ = std::chrono::duration_cast<std::chrono::microseconds>(observed - start).count();
+        if (now_ < previous) {error_ = "LOCAL_GRID_CLOCK_ROLLBACK"; return;}
+        if (observed >= deadline) {error_ = "LOCAL_GRID_SYNC_TIMEOUT"; return;}
+        if (now_ < stamp_) {
+          std::this_thread::sleep_until(std::min(deadline, observed + std::chrono::milliseconds(1)));
+        }
+      }
+    }
     if (stamp_ <= 0 || stamp_ > now_ || now_ - stamp_ > 1000000000LL) {
       error_ = "LOCAL_GRID_STALE_OR_FUTURE"; return;
     }
@@ -52,6 +76,8 @@ public:
     angle_ = yaw(t.rotation);
   }
 
+  bool sync_attempted() const {return initial_now_ > 0;}
+
   // Outside a rolling map is distinct from a known free cell. Only the global
   // check may admit that endpoint. Invalid data inside the map must veto it.
   std::optional<std::string> veto(Point p, int threshold, std::ostream * audit = nullptr, bool * occupied = nullptr) const
@@ -60,6 +86,10 @@ public:
       *audit << std::setprecision(17) << " source=" << source_ << " target=" << frame_
              << " grid_ns=" << stamp_ << " now_ns=" << now_ << " tf_ns=" << tf_stamp_
              << " x=" << p.first << " y=" << p.second << " threshold=" << threshold;
+    }
+    if (audit && sync_attempted()) {
+      *audit << " initial_now_ns=" << initial_now_ << " lead_ns=" << stamp_ - initial_now_
+             << " wait_us=" << waited_us_;
     }
     if (!error_.empty()) {return error_;}
     const auto & i = grid_->map().info;
@@ -107,6 +137,7 @@ private:
   }
   std::optional<OccupancyGrid2d> grid_;
   std::string source_, frame_, error_;
+  int64_t initial_now_{0}, waited_us_{0};
   int64_t stamp_{0}, now_{0}, tf_stamp_{0};
   double dx_{0}, dy_{0}, angle_{0}, origin_yaw_{0};
 };

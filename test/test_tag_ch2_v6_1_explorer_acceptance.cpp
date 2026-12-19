@@ -242,6 +242,141 @@ struct ExplorerHarness
   }
 };
 
+TEST(TagCh2V61ExplorerAcceptance, V624ActiveClockAndSafety)
+{
+  for (const auto & mode : {"FULL_PLANCOST_DP_V1", "FULL_PLANCOST_DA_V1",
+      "FULL_PLANCOST_DIRECTION_V1", "FULL_PLANCOST_DA_DIRECTION_V1"}) {
+    for (const std::string scenario : {"clear", "occupied", "unknown", "bad_tf", "no_tf",
+        "timeout", "rollback", "big_lead", "stale", "invalid", "jump", "global"}) {
+      SCOPED_TRACE(std::string(mode) + "/" + scenario);
+      ExplorerHarness h(mode);
+      auto & core = *h.core;
+      core.params.goal_skip_on_blocked_goal = true;
+      core.params.occ_threshold = 65;
+      core.try_send_next_goal();
+      const auto answer = h.make_ok_result();
+      h.deliver(answer);
+      ASSERT_EQ(h.dispatches.size(), 1U);
+      const int id = h.dispatches.front().dispatch_id;
+      auto gh = std::make_shared<FakeGoalHandle>();
+      core.goal_response_callback(id, gh, true, "");
+      auto grid = make_grid(14, 14, scenario == "occupied" ? 65 : scenario == "unknown" ? -1 : 64);
+      grid.header.frame_id = "odom";
+      grid.header.stamp.sec = 64;
+      grid.header.stamp.nanosec = scenario == "big_lead" ? 80000001 : 80000000;
+      if (scenario == "invalid") {grid.header.stamp.nanosec = 1000000000U;}
+      if (scenario == "global") {core.costmap = OccupancyGrid2d(make_grid(14, 14, -1));}
+      int reads = 0;
+      int lookups = 0;
+      std::string logs;
+      core.callbacks.log_info = [&](const std::string & s) {logs += s + "\n";};
+      core.callbacks.now_ns = [&]() -> int64_t {
+          ++reads;
+          if (scenario == "stale") {return 66000000000LL;}
+          if (reads <= 2 || scenario == "timeout") {return 64070000000LL;}
+          if (scenario == "rollback") {return 64060000000LL;}
+          if (scenario == "jump") {return 66000000000LL;}
+          return 64080000000LL;
+        };
+      core.callbacks.lookup_grid_tf = [&](auto &, auto &, int64_t stamp)
+        -> std::optional<geometry_msgs::msg::TransformStamped> {
+          ++lookups;
+          EXPECT_EQ(stamp, 64080000000LL);
+          EXPECT_GE(reads, 3);
+          if (scenario == "no_tf") {return std::nullopt;}
+          geometry_msgs::msg::TransformStamped tf;
+          tf.header = grid.header;
+          tf.child_frame_id = "map";
+          tf.transform.rotation.w = 1;
+          if (scenario == "bad_tf") {++tf.header.stamp.nanosec;}
+          return tf;
+        };
+      core.localCostmapCallback(OccupancyGrid2d(grid));
+      EXPECT_EQ(h.decision_ids.size(), 1U);
+      const bool immediate = scenario == "invalid" || scenario == "big_lead" || scenario == "stale";
+      EXPECT_EQ(logs.find("initial_now_ns=") == std::string::npos, immediate) << logs;
+      EXPECT_EQ(lookups, immediate || scenario == "timeout" || scenario == "rollback" ||
+        scenario == "jump" ? 0 : 1);
+      if (scenario == "clear") {
+        EXPECT_EQ(gh->cancel_calls, 0);
+        EXPECT_NE(logs.find("result=PASS"), std::string::npos) << logs;
+        EXPECT_EQ(core.goal_state, GoalLifecycleState::ACTIVE);
+        continue;
+      }
+      const std::string reason =
+        scenario == "timeout" ? "LOCAL_GRID_SYNC_TIMEOUT" :
+        scenario == "rollback" ? "LOCAL_GRID_CLOCK_ROLLBACK" :
+        scenario == "occupied" ? "Current frontier target is blocked in local costmap (cost=65)" :
+        scenario == "unknown" ? "LOCAL_COST_UNKNOWN_OR_INVALID" :
+        scenario == "bad_tf" ? "LOCAL_TF_INVALID" :
+        scenario == "no_tf" ? "LOCAL_TF_UNAVAILABLE" :
+        scenario == "global" ? "GLOBAL_COST_UNVERIFIED" : "LOCAL_GRID_STALE_OR_FUTURE";
+      ASSERT_EQ(gh->cancel_calls, 1) << logs;
+      EXPECT_NE(logs.find("cancel_reason=" + reason), std::string::npos) << logs;
+      gh->pending_cancel(true, "");
+      core.try_send_next_goal();
+      EXPECT_EQ(h.decision_ids.size(), 1U);
+      EXPECT_FALSE(core.ready_for_shutdown());
+    }
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V624RecordedLeads)
+{
+  for (const int64_t stamp : {329560000000LL, 64080000000LL, 137280000000LL}) {
+    ExplorerHarness h;
+    auto & core = *h.core;
+    core.params.goal_skip_on_blocked_goal = true;
+    core.params.occ_threshold = 65;
+    core.try_send_next_goal();
+    h.deliver(h.make_ok_result());
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    const int id = h.dispatches.front().dispatch_id;
+    auto gh = std::make_shared<FakeGoalHandle>();
+    core.goal_response_callback(id, gh, true, "");
+    auto grid = make_grid(14, 14, 0);
+    grid.header.stamp.sec = stamp / 1000000000;
+    grid.header.stamp.nanosec = stamp % 1000000000;
+    h.ros_ns = stamp - 10000000;
+    core.callbacks.now_ns = [&]() {
+        const auto current = h.ros_ns;
+        h.ros_ns = stamp;
+        return current;
+      };
+    core.localCostmapCallback(OccupancyGrid2d(grid));
+    core.try_send_next_goal();
+    ASSERT_EQ(gh->cancel_calls, 0);
+    EXPECT_EQ(core.goal_state, GoalLifecycleState::ACTIVE);
+    EXPECT_EQ(h.decision_ids.size(), 1U);
+    std::fill(grid.data.begin(), grid.data.end(), 65);
+    core.localCostmapCallback(OccupancyGrid2d(grid));
+    core.localCostmapCallback(OccupancyGrid2d(grid));
+    ASSERT_EQ(gh->cancel_calls, 1);
+    gh->pending_cancel(true, "");
+    core.try_send_next_goal();
+    EXPECT_EQ(h.decision_ids.size(), 1U);
+    EXPECT_EQ(h.dispatches.size(), 1U);
+    EXPECT_FALSE(core.ready_for_shutdown());
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V624FutureAtDispatchStillRejected)
+{
+  ExplorerHarness h;
+  h.core->try_send_next_goal();
+  auto answer = h.make_ok_result();
+  auto grid = make_grid(14, 14, 0);
+  grid.header.stamp.nanosec = 10000000;
+  h.core->local_costmap = OccupancyGrid2d(grid);
+  const auto & p = answer.selected_goal.pose.position;
+  for (const auto * phase : {"selected", "dispatch", "frontier", "active"}) {
+    EXPECT_EQ(h.core->endpoint_cost_status({p.x, p.y}, phase),
+      std::optional<std::string>("LOCAL_GRID_STALE_OR_FUTURE"));
+  }
+  h.deliver(answer);
+  EXPECT_TRUE(h.dispatches.empty());
+}
+
 TEST(TagCh2V61ExplorerAcceptance, V621CancelBoundary)
 {
   for (int branch : {0, 1, 2}) {

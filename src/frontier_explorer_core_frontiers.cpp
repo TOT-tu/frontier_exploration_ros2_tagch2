@@ -497,8 +497,13 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
   trace << "FRONTIER_GRID_CHECK phase=" << phase << " decision=" << decision
         << " batch=" << batch << " current_dispatch=" << current_dispatch_id;
   std::optional<std::string> failure;
+  bool sync_attempted = false;
   if (local_costmap || callbacks.lookup_grid_tf) {
-    detail::LocalGrid grid(local_costmap, params.global_frame, callbacks);
+    const bool sync_active = std::string(phase) == "active" && exploration_enabled &&
+      is_full_plancost_strategy() && active_goal_kind == "tag_ch2_refinement" &&
+      goal_state == GoalLifecycleState::ACTIVE && goal_handle && !cancel_request_in_progress;
+    detail::LocalGrid grid(local_costmap, params.global_frame, callbacks, sync_active);
+    sync_attempted = grid.sync_attempted();
     failure = grid.veto(point, params.occ_threshold, &trace, occupied);
   }
   const bool strict = is_full_plancost_strategy() && params.tag_ch2_decision_mode == "tag_ch2_refinement";
@@ -527,7 +532,7 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
     trace << " global_cost=" << (global ? std::to_string(*global) : "OUTSIDE");
   }
   if (callbacks.log_info &&
-    (failure || (std::string(phase) != "frontier" && std::string(phase) != "active"))) {
+    (failure || sync_attempted || (std::string(phase) != "frontier" && std::string(phase) != "active"))) {
     callbacks.log_info(trace.str() + " result=" + failure.value_or("PASS"));
   }
   return failure;
