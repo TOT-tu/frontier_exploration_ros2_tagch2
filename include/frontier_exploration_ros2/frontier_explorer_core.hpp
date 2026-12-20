@@ -264,6 +264,7 @@ public:
            (params.tag_ch2_decision_mode == "tag_ch2_refinement" && is_full_plancost_strategy());
   }
   bool check_endpoint_deadline();
+  void poll_completion_return();
   void wait_for_verified_endpoint(const std::string & reason);
   bool endpoint_log_due() const;
 
@@ -607,6 +608,10 @@ public:
   bool pending_local_costmap_search_input_update{false}; 
 
   // Escape and return-to-start behavior flags.
+  // Natural exhaustion closes exploration for the rest of this session.
+  bool completion_return_locked_{false};
+  unsigned completion_return_retries_{0};
+  std::optional<int64_t> completion_retry_at_ns_;
   bool return_to_start_started{false};
   bool return_to_start_completed{false};
   bool suppressed_return_to_start_started{false};

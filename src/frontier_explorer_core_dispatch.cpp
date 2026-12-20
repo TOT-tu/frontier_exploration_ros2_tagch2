@@ -170,6 +170,10 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
+  if (completion_return_locked_) {
+    poll_completion_return();
+    return;
+  }
   if (check_endpoint_deadline()) {return;}
   if (return_to_start_completed) {
     // Exploration is fully finished.
@@ -897,6 +901,9 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   no_frontiers_reported = false;
   no_reachable_frontier_reported = false;
   all_frontiers_suppressed_reported = false;
+  completion_return_locked_ = false;
+  completion_return_retries_ = 0;
+  completion_retry_at_ns_.reset();
   return_to_start_started = false;
   return_to_start_completed = false;
   suppressed_return_to_start_started = false;
@@ -1682,9 +1689,32 @@ bool FrontierExplorerCore::dispatch_pending_frontier_goal(
 void FrontierExplorerCore::handle_exploration_complete(const geometry_msgs::msg::Pose & current_pose)
 {
   // A valid, exhausted frontier search closes the wait before any return trip.
+  if (completion_return_locked_) {return;}
+  completion_return_locked_ = exploration_enabled && requires_known_endpoint();
   all_blocked_since_ns_.reset();
   callbacks.on_exploration_complete();
   request_completion_return(current_pose);
+}
+
+void FrontierExplorerCore::poll_completion_return()
+{
+  if (!completion_retry_at_ns_ || !completion_return_locked_ || !exploration_enabled ||
+    shutdown_requested || goal_in_progress || cancel_request_in_progress ||
+    goal_state != GoalLifecycleState::IDLE || ours_endgame_action_uncertain_ ||
+    return_to_start_completed || callbacks.steady_now_ns() < *completion_retry_at_ns_)
+  {
+    return;
+  }
+  completion_retry_at_ns_.reset();
+  if (!start_pose) {
+    stop_exploration_session("RETURN_TO_START_POSE_MISSING");
+    return;
+  }
+  // A new accepted UUID and SUCCEEDED result are required even if close to home.
+  return_to_start_started = true;
+  callbacks.log_info("RETURN_RETRY attempt=" + std::to_string(completion_return_retries_));
+  send_pose_goal(*start_pose, "return_to_start", std::nullopt, {},
+    "Exploration finished, returning to start pose");
 }
 
 void FrontierExplorerCore::request_completion_return(const geometry_msgs::msg::Pose & current_pose)
@@ -1754,6 +1784,7 @@ bool FrontierExplorerCore::send_pose_goal(
       "Action '" + params.navigate_to_pose_action_name + "' not ready yet, waiting...");
     if (goal_kind == "return_to_start") {
       return_to_start_started = false;
+      if (completion_return_locked_) {stop_exploration_session("RETURN_TO_START_UNAVAILABLE");}
     } else if (goal_kind == "suppressed_return_to_start") {
       suppressed_return_to_start_started = false;
     }
@@ -1997,6 +2028,10 @@ void FrontierExplorerCore::goal_response_callback(
       }
     }
     clear_active_goal_state();
+    if (completion_return_locked_) {
+      stop_exploration_session(ours_endgame_action_uncertain_ ?
+        "SAFETY_BLOCKED_RETURN_SUBMISSION_UNCERTAIN" : "RETURN_TO_START_REJECTED");
+    }
     callbacks.log_error(error_message.empty() ? "Frontier goal was rejected" : error_message);
     return;
   }
@@ -2049,6 +2084,7 @@ void FrontierExplorerCore::get_result_callback(
     ours_endgame_action_uncertain_ = true;
   }
 
+  const bool accepted_return = goal_handle != nullptr;
   // Cache derived values early so later cleanup cannot invalidate log/context decisions.
   const std::string goal_kind = context.has_value() ? context->goal_kind : "";
   const FrontierSequence frontier_sequence = context.has_value() ? context->frontier_sequence : FrontierSequence{};
@@ -2157,6 +2193,24 @@ void FrontierExplorerCore::get_result_callback(
       " goal_kind=" + goal_kind + " map_generation=NOT_AVAILABLE" +
       " candidate_batch_id=NOT_ASSIGNED");
     try_send_next_goal();
+    return;
+  }
+
+  if (completion_return_locked_ && goal_kind == "return_to_start") {
+    if (return_to_start_completed) {return;}
+    if (!accepted_return || ours_endgame_action_uncertain_ || !exception_text.empty()) {
+      stop_exploration_session("SAFETY_BLOCKED_RETURN_RESULT_UNCERTAIN");
+    } else if (status != action_msgs::msg::GoalStatus::STATUS_ABORTED) {
+      stop_exploration_session("RETURN_TO_START_CANCELED");
+    } else if (completion_return_retries_ >= 2) {
+      stop_exploration_session("RETURN_TO_START_ABORTED");
+    } else {
+      ++completion_return_retries_;
+      completion_retry_at_ns_ = callbacks.steady_now_ns() +
+        completion_return_retries_ * 1'000'000'000LL;
+      callbacks.log_warn("RETURN_RETRY_SCHEDULED aborted_dispatch=" +
+        std::to_string(dispatch_id) + " delay_s=" + std::to_string(completion_return_retries_));
+    }
     return;
   }
 

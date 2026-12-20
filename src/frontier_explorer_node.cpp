@@ -651,6 +651,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   if (core_->requires_known_endpoint()) {
     endpoint_watchdog_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
         core_->check_endpoint_deadline();
+        core_->poll_completion_return();
       });
   }
   runtime_state_ = RuntimeState::COLD_IDLE;

@@ -85,6 +85,71 @@ std::unique_ptr<FrontierExplorerCore> make_core(
   return core;
 }
 
+TEST(UnifiedNavigationDispatch, CompletionReturnRetriesOnlyConfirmedAborts)
+{
+  for (const std::string strategy : {"original_mrtsp", "FULL_PLANCOST_DP_V1",
+      "FULL_PLANCOST_DA_V1", "FULL_PLANCOST_DIRECTION_V1", "FULL_PLANCOST_DA_DIRECTION_V1"})
+  {
+    for (const std::string outcome : {"success", "exhaust", "stop", "unknown", "cancel", "reject"}) {
+      auto capture = std::make_shared<DispatchCapture>();
+      FrontierSequence selected;
+      auto pose = make_pose(4, 4, 0);
+      auto c = make_core(strategy != "original_mrtsp", capture, selected, pose);
+      c->params.tag_ch2_selection_strategy = strategy;
+      int64_t now = 1;
+      int exhausted = 0, returned = 0;
+      std::string failure;
+      c->callbacks.steady_now_ns = [&]() {return now;};
+      c->callbacks.on_exploration_complete = [&]() {++exhausted;};
+      c->callbacks.on_return_to_start_succeeded = [&](int) {++returned;};
+      c->callbacks.log_warn = [&](const auto & msg) {failure += msg;};
+      geometry_msgs::msg::PoseStamped home;
+      home.header.frame_id = "map";
+      home.pose = make_pose(8, 8, 0);
+      c->start_pose = home;
+      c->handle_exploration_complete(pose);
+      ASSERT_TRUE(capture->dispatched);
+      const int first = c->current_dispatch_id;
+      for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(c->current_dispatch_id, first + i);
+        ASSERT_EQ(capture->request.goal_kind, "return_to_start");
+        EXPECT_DOUBLE_EQ(capture->request.goal_pose.pose.position.x, 8);
+        if (outcome == "reject") {
+          c->goal_response_callback(first, nullptr, false, "rejected");
+          break;
+        }
+        c->goal_response_callback(first + i, std::make_shared<TestGoalHandle>(), true, "");
+        if (i) {c->get_result_callback(first, 4, 0, "stale");}
+        if (outcome == "unknown" || outcome == "cancel") {
+          c->get_result_callback(first, outcome == "unknown" ? 0 : 5, 0, "");
+          break;
+        }
+        if (outcome == "success" && i == 1) {
+          c->get_result_callback(first + i, 4, 0, "");
+          break;
+        }
+        c->get_result_callback(first + i, 6, 0, "aborted");
+        if (i == 2) {break;}
+        if (outcome == "stop") {c->stop_exploration_session("control_stop"); break;}
+        now += (i + 1) * 1'000'000'000LL - 1;
+        c->try_send_next_goal();
+        EXPECT_EQ(c->current_dispatch_id, first + i);
+        ++now;
+        c->poll_completion_return();
+      }
+      now += 30'000'000'000LL;
+      c->poll_completion_return();
+      c->try_send_next_goal();
+      EXPECT_EQ(c->current_dispatch_id, first + (outcome == "success" ? 1 : outcome == "exhaust" ? 2 : 0));
+      EXPECT_EQ(returned, outcome == "success" ? 1 : 0);
+      EXPECT_EQ(exhausted, 1);
+      EXPECT_TRUE(selected.empty());
+      EXPECT_EQ(failure.find("ENDPOINT_WAIT"), std::string::npos);
+      if (outcome == "exhaust") {EXPECT_NE(failure.find("RETURN_TO_START_ABORTED"), std::string::npos);}
+    }
+  }
+}
+
 using GridTf = geometry_msgs::msg::TransformStamped;
 
 GridTf map_to_odom(double x)
