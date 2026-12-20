@@ -265,7 +265,10 @@ public:
   }
   bool check_endpoint_deadline();
   void poll_completion_return();
-  void wait_for_verified_endpoint(const std::string & reason);
+  void wait_for_verified_endpoint(
+    const std::string & reason, const FrontierSnapshot * snapshot = nullptr);
+  void observe_endpoint_wait(const FrontierSnapshot & snapshot);
+  bool endpoint_wait_idle() const;
   bool endpoint_log_due() const;
 
   // Recovery gate shared by every scheduler source (map/costmap/timer).
@@ -357,6 +360,14 @@ public:
 
   using FeedbackPoint = std::pair<double, double>;
   std::map<FeedbackPoint, FeedbackPoint> blocked_endpoints_;
+  struct EndpointWindow
+  {
+    bool valid{true};
+    int64_t raw{0}, global{0}, last_pair{0};
+    unsigned updates{0};
+  };
+  EndpointWindow endpoint_window_;
+  bool frontier_terminal_verified_{false};
   std::optional<int64_t> all_blocked_since_ns_;
   int64_t blocked_last_log_ns_{0};
   uint64_t blocked_rounds_{0};

@@ -515,6 +515,7 @@ std::optional<FrontierCandidate> build_frontier_candidate(
         const bool known = global && *global >= 0 && *global < options.occ_threshold;
         if (!raw_free || !known) {
           if (options.audit) {
+            options.audit->missing_global_cell |= !global;
             options.audit->raw_rejections += !raw_free;
             options.audit->global_rejections += !known;
           }
@@ -555,7 +556,10 @@ std::optional<FrontierCandidate> build_frontier_candidate(
         line << " new_cell=" << cell.first << "," << cell.second
              << " new_xy=" << goal_point->first << "," << goal_point->second
              << " new_global=" << world_point_cost(costmap, *goal_point).value_or(-2);
-      } else {line << " NO_ELIGIBLE_ENDPOINT";}
+      } else {
+        ++options.audit->verified_exclusions;
+        line << " NO_ELIGIBLE_ENDPOINT";
+      }
       options.audit->changes.push_back(line.str());
     }
   }

@@ -350,6 +350,7 @@ struct FrontierSnapshot
   double min_goal_distance{0.0};
   bool endpoint_input_invalid{false};
   size_t endpoint_excluded{0};
+  bool all_endpoints_ineligible{false};
 };
 
 // Bit flags used while exploring map/frontier queues.

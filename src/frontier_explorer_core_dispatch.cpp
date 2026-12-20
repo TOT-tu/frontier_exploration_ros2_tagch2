@@ -130,6 +130,46 @@ bool FrontierExplorerCore::endpoint_log_due() const
   return !all_blocked_since_ns_ || callbacks.steady_now_ns() - blocked_last_log_ns_ >= 5'000'000'000LL;
 }
 
+bool FrontierExplorerCore::endpoint_wait_idle() const
+{
+  return requires_known_endpoint() && frontier_terminal_verified_ && !shutdown_requested &&
+         !completion_return_locked_ && !return_to_start_started && !return_to_start_completed &&
+         ready_for_shutdown() && goal_state == GoalLifecycleState::IDLE &&
+         !ours_endgame_action_uncertain_ && !tag_ch2_waiting_decision_ &&
+         !tag_ch2_recovery_waiting_ && pending_frontier_sequence.empty() && !awaiting_map_refresh &&
+         map && costmap && start_pose;
+}
+
+void FrontierExplorerCore::observe_endpoint_wait(const FrontierSnapshot & snapshot)
+{
+  auto & w = endpoint_window_;
+  if (!w.valid || !endpoint_wait_idle() || !snapshot.all_endpoints_ineligible) {
+    w.valid = false;
+    return;
+  }
+  // Static rasters may have constant generations. Count only distinct paired publications.
+  const auto stamp = [](const OccupancyGrid2d & grid) {
+      const auto & t = grid.map().header.stamp;
+      return int64_t(t.sec) * 1'000'000'000LL + t.nanosec;
+    };
+  const auto raw = stamp(*map);
+  const auto global = stamp(*costmap);
+  const auto now = callbacks.now_ns();
+  const auto wall = callbacks.steady_now_ns();
+  if (raw <= 0 || global <= 0 || raw < w.raw || global < w.global ||
+    now - std::min(raw, global) > 3'000'000'000LL ||
+    std::max(raw, global) - now > 500'000'000LL ||
+    (w.raw && wall - w.last_pair > 6'000'000'000LL))
+  {
+    w.valid = false;
+  } else if (raw > w.raw && global > w.global) {
+    if (w.raw) {++w.updates;}
+    w.raw = raw;
+    w.global = global;
+    w.last_pair = wall;
+  }
+}
+
 bool FrontierExplorerCore::check_endpoint_deadline()
 {
   if (!exploration_enabled || !all_blocked_since_ns_ ||
@@ -137,20 +177,52 @@ bool FrontierExplorerCore::check_endpoint_deadline()
   {
     return false;
   }
+  if (blocked_reason_ == "NO_VERIFIED_ENDPOINT" && endpoint_wait_idle()) {
+    const auto pose = callbacks.get_current_pose();
+    if (pose) {
+      try {
+        frontier_snapshot.reset();
+        const auto latest = get_frontier_snapshot(
+          *pose, frontier_snapshot_min_goal_distance_for_pose(*pose));
+        if (!latest.endpoint_input_invalid && (!latest.frontiers.empty() || !latest.endpoint_excluded)) {
+          all_blocked_since_ns_.reset();
+          return false;
+        }
+        observe_endpoint_wait(latest);
+        const auto & w = endpoint_window_;
+        if (w.valid && w.updates >= 2 && blocked_rounds_ >= 3) {
+          callbacks.log_info("FRONTIER_COMPLETION reason=ALL_REMAINING_FRONTIERS_INELIGIBLE run_id=" +
+            params.tag_ch2_run_id + " session_id=" + params.tag_ch2_candidate_export_session_id +
+            " rounds=" + std::to_string(blocked_rounds_) + " pairs=" + std::to_string(w.updates) +
+            " excluded=" + std::to_string(latest.endpoint_excluded) +
+            " elapsed_ns=" + std::to_string(callbacks.steady_now_ns() - *all_blocked_since_ns_) +
+            " raw_ns=" + std::to_string(w.raw) + " global_ns=" + std::to_string(w.global));
+          publish_frontier_markers({});
+          handle_exploration_complete(*pose);
+          return true;
+        }
+      } catch (const std::out_of_range & exc) {
+        callbacks.log_warn(exc.what());
+      }
+    }
+  }
   callbacks.log_warn("ENDPOINT_WAIT_EXHAUSTED rounds=" + std::to_string(blocked_rounds_) +
     " reason=" + blocked_reason_);
   stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + blocked_reason_);
   return true;
 }
 
-void FrontierExplorerCore::wait_for_verified_endpoint(const std::string & reason)
+void FrontierExplorerCore::wait_for_verified_endpoint(
+  const std::string & reason, const FrontierSnapshot * snapshot)
 {
   const auto now = callbacks.steady_now_ns();
   const bool report = endpoint_log_due() || blocked_reason_ != reason;
   if (!all_blocked_since_ns_) {
     all_blocked_since_ns_ = now;
     blocked_rounds_ = 0;
+    endpoint_window_ = {};
   }
+  if (snapshot) {observe_endpoint_wait(*snapshot);} else {endpoint_window_.valid = false;}
   ++blocked_rounds_;
   blocked_reason_ = reason;
   if (report) {
@@ -231,13 +303,16 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
-  const auto wait_for_endpoint = [this](const FrontierSnapshot & state) {
+  const auto wait_for_endpoint = [this, &snapshot](const FrontierSnapshot & state) {
       if (!state.endpoint_input_invalid && !state.endpoint_excluded) {return false;}
       wait_for_verified_endpoint(state.endpoint_input_invalid ?
-        "ENDPOINT_INPUT_INVALID" : "NO_VERIFIED_ENDPOINT");
+        "ENDPOINT_INPUT_INVALID" : "NO_VERIFIED_ENDPOINT", &state == &snapshot ? &state : nullptr);
       return true;
     };
   if (snapshot.frontiers.empty() && wait_for_endpoint(snapshot)) {return;}
+  if (!snapshot.frontiers.empty() && blocked_reason_ == "NO_VERIFIED_ENDPOINT") {
+    all_blocked_since_ns_.reset();
+  }
   const FrontierSequence & frontiers = snapshot.frontiers;
   SuppressionFilterMetadata normal_suppression_metadata;
   FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
@@ -893,6 +968,7 @@ bool FrontierExplorerCore::apply_block_feedback(
 
 void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
 {
+  frontier_terminal_verified_ = false;
   blocked_endpoints_.clear();
   all_blocked_since_ns_.reset();
   clear_post_goal_wait_state();
@@ -1908,6 +1984,7 @@ void FrontierExplorerCore::dispatch_goal_request(
     mark_dispatch_state(current_dispatch_id, GoalLifecycleState::SUPERSEDED);
   }
 
+  frontier_terminal_verified_ = false;
   current_dispatch_id += 1;
   const int dispatch_id = current_dispatch_id;
 
@@ -2095,6 +2172,9 @@ void FrontierExplorerCore::get_result_callback(
       return;
     }
 
+    frontier_terminal_verified_ = accepted_return && is_frontier_navigation_goal_kind(goal_kind) &&
+      (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED ||
+      status == action_msgs::msg::GoalStatus::STATUS_CANCELED);
     if (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED && goal_kind == "return_to_start") {
       // Return path uses dedicated completion latch consumed by scheduler.
       return_to_start_completed = true;

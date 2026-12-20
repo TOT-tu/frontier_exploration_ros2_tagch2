@@ -1433,5 +1433,82 @@ TEST(TagCh2V61ExplorerAcceptance, F12_OriginalMrtspPreservedAndConfigIsolated)
   EXPECT_NE(content.find("tag_ch2_baseline_fallback_enabled: false"), std::string::npos);
   EXPECT_EQ(content.find("tag_ch2_baseline_fallback_enabled: true"), std::string::npos);
 }
+TEST(TagCh2V61ExplorerAcceptance, VerifiedExhaustionWindow)
+{
+  for (const std::string strategy : {"original_mrtsp", "FULL_PLANCOST_DP_V1",
+      "FULL_PLANCOST_DA_V1", "FULL_PLANCOST_DIRECTION_V1", "FULL_PLANCOST_DA_DIRECTION_V1"})
+  {
+    for (const std::string fault : {"none", "raw", "global", "initial", "abort", "tf",
+        "invalid", "uncertain", "restored", "stop", "gap"})
+    {
+      SCOPED_TRACE(strategy + "/" + fault);
+      const bool native = strategy == "original_mrtsp";
+      ExplorerHarness h(strategy, native ? strategy : "tag_ch2_refinement");
+      auto & c = *h.core;
+      c.params.tag_ch2_candidate_export_enabled = !native;
+      c.params.occ_threshold = 65;
+      c.params.return_to_start_on_complete = true;
+      c.record_start_pose(make_pose(3, 3));
+      int completions = 0;
+      c.callbacks.on_exploration_complete = [&]() {++completions;};
+      auto raw = c.map->map();
+      auto global = make_grid(14, 14, -1);
+      raw.header.stamp.sec = global.header.stamp.sec = 1;
+      if (fault != "initial") {
+        c.dispatch_goal_request("navigate_to_pose", geometry_msgs::msg::PoseStamped(), native ? "frontier" : "tag_ch2_refinement",
+          std::nullopt, {}, "test");
+        const int id = h.dispatches.back().dispatch_id;
+        c.goal_response_callback(id, std::make_shared<FakeGoalHandle>(), true, "");
+        c.occupancyGridCallback(OccupancyGrid2d(raw));
+        c.costmapCallback(OccupancyGrid2d(global));
+        c.get_result_callback(id, fault == "abort" ? 6 : (native ? 5 : 4), 0, "");
+      } else {
+        c.costmapCallback(OccupancyGrid2d(global));
+      }
+      ASSERT_TRUE(c.all_blocked_since_ns_);
+      ASSERT_EQ(c.blocked_reason_, "NO_VERIFIED_ENDPOINT");
+      for (int i = 2; i <= 20; ++i) {
+        h.steady_ns = h.ros_ns = i * 1'000'000'000LL;
+        if (fault == "gap" && i < 10) {continue;}
+        if (fault != "raw") {raw.header.stamp.sec = i;}
+        if (fault != "global") {global.header.stamp.sec = i;}
+        c.occupancyGridCallback(OccupancyGrid2d(raw));
+        c.costmapCallback(OccupancyGrid2d(global));
+        EXPECT_EQ(completions, 0);
+        ASSERT_TRUE(c.exploration_enabled);
+      }
+      if (fault == "tf") {
+        c.callbacks.get_current_pose = []() {return std::optional<geometry_msgs::msg::Pose>{};};
+      }
+      if (fault == "invalid") {
+        global.header.frame_id = "bad";
+        c.costmapCallback(OccupancyGrid2d(global));
+      }
+      if (fault == "uncertain") {c.ours_endgame_action_uncertain_ = true;}
+      if (fault == "stop") {c.stop_exploration_session("BUDGET");}
+      h.steady_ns = h.ros_ns = 21'000'000'000LL;
+      if (fault == "restored") {
+        auto free_grid = make_grid(14, 14, 0);
+        free_grid.header.stamp.sec = 21;
+        c.local_costmap = OccupancyGrid2d(free_grid);
+        c.costmapCallback(OccupancyGrid2d(free_grid));
+        EXPECT_TRUE(c.exploration_enabled);
+        EXPECT_FALSE(c.all_blocked_since_ns_);
+        EXPECT_EQ(completions, 0);
+        continue;
+      }
+      EXPECT_EQ(c.check_endpoint_deadline(), fault != "stop");
+      EXPECT_FALSE(c.check_endpoint_deadline());
+      EXPECT_EQ(completions, fault == "none" ? 1 : 0);
+      if (fault == "none") {
+        ASSERT_EQ(h.dispatches.size(), 2U);
+        EXPECT_EQ(h.dispatches.back().goal_kind, "return_to_start");
+      } else {
+        EXPECT_FALSE(c.exploration_enabled);
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace frontier_exploration_ros2

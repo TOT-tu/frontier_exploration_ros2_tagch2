@@ -299,6 +299,9 @@ FrontierSnapshot FrontierExplorerCore::get_frontier_snapshot(
   const auto & audit = search_result.eligibility;
   snapshot.endpoint_input_invalid = audit.invalid_input;
   snapshot.endpoint_excluded = audit.excluded;
+  snapshot.all_endpoints_ineligible = strict && !audit.invalid_input &&
+    !audit.missing_global_cell && audit.clusters > 0 && audit.clusters == audit.excluded &&
+    audit.excluded == audit.verified_exclusions && search_result.frontiers.empty();
   if (strict && endpoint_log_due() && (audit.clusters || audit.invalid_input)) {
     std::ostringstream summary;
     summary << (is_full_plancost_strategy() ? "FULL_ENDPOINTS" : "MRTSP_ENDPOINTS")

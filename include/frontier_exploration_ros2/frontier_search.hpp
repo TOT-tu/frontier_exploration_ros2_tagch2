@@ -31,6 +31,8 @@ namespace frontier_exploration_ros2
 struct EndpointEligibility
 {
   bool invalid_input{false};
+  size_t verified_exclusions{0};
+  bool missing_global_cell{false};
   size_t clusters{0}, excluded{0}, raw_rejections{0}, global_rejections{0};
   std::vector<std::string> changes;
 };
