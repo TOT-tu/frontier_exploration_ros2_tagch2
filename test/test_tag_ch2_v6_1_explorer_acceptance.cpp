@@ -581,7 +581,7 @@ TEST(TagCh2V61ExplorerAcceptance, V618BNoEligibleGoalIsNotCompletion)
   h.core->try_send_next_goal();
   EXPECT_GT(h.core->frontier_snapshot_cache_hits, hits);
   costs.data[0] = 0;
-  h.steady_ns += 7999999999LL;
+  h.steady_ns += 19'999'999'999LL;
   h.core->costmapCallback(OccupancyGrid2d(costs));
   ASSERT_TRUE(h.core->exploration_enabled);
   ++h.steady_ns;
@@ -736,7 +736,7 @@ TEST(TagCh2V61ExplorerAcceptance, DispatchVetoWaitsUntilRecoveryDeadline)
   h.deliver(h.make_ok_result());
   ASSERT_EQ(waits, 1);
   h.core->try_send_next_goal();
-  h.steady_ns += 7999999999LL;
+  h.steady_ns += 19'999'999'999LL;
   h.core->try_send_next_goal();
   EXPECT_TRUE(h.core->exploration_enabled);
   ++h.steady_ns;
@@ -1110,6 +1110,300 @@ TEST(TagCh2V61ExplorerAcceptance, E01_To_E12_RecoveryStopAndIsolation)
     h.core->get_result_callback(d1, action_msgs::msg::GoalStatus::STATUS_CANCELED, 0, "canceled");
     EXPECT_TRUE(h.core->ready_for_shutdown());
     EXPECT_EQ(h.core->goal_state, GoalLifecycleState::IDLE);
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BFiveModesAndWatchdog)
+{
+  for (const std::string strategy : {"original_mrtsp", "FULL_PLANCOST_DP_V1",
+      "FULL_PLANCOST_DA_V1", "FULL_PLANCOST_DIRECTION_V1", "FULL_PLANCOST_DA_DIRECTION_V1"})
+  {
+    SCOPED_TRACE(strategy);
+    const bool native = strategy == "original_mrtsp";
+    ExplorerHarness h(strategy, native ? strategy : "tag_ch2_refinement");
+    auto & core = *h.core;
+    core.params.tag_ch2_run_id = "v633b-test";
+    core.params.tag_ch2_candidate_export_enabled = !native;
+    core.params.occ_threshold = 65;
+    core.costmapCallback(OccupancyGrid2d(make_grid(14, 14, -1)));
+    ASSERT_TRUE(core.all_blocked_since_ns_);
+    EXPECT_EQ(core.blocked_reason_, "NO_VERIFIED_ENDPOINT");
+    const auto start = h.steady_ns;
+    for (int i = 1; i <= 19; ++i) {
+      h.steady_ns += 1'000'000'000;
+      const auto raw = *core.map;
+      core.occupancyGridCallback(raw);
+      ASSERT_TRUE(core.frontier_snapshot);
+      EXPECT_EQ(core.frontier_snapshot->map_generation, core.map_generation);
+      EXPECT_EQ(core.all_blocked_since_ns_, start);
+      EXPECT_TRUE(core.exploration_enabled);
+    }
+    EXPECT_EQ(std::count_if(h.warnings.begin(), h.warnings.end(), [](auto & s) {
+        return s.find("ENDPOINT_WAIT reason=") == 0;
+      }), 4);
+    h.steady_ns += 1'000'000'000;
+    EXPECT_TRUE(core.check_endpoint_deadline());
+    EXPECT_FALSE(core.check_endpoint_deadline());
+    EXPECT_FALSE(core.exploration_enabled);
+    EXPECT_TRUE(h.dispatches.empty());
+    EXPECT_TRUE(h.decision_ids.empty());
+    EXPECT_FALSE(h.exploration_completed);
+    int events = 0;
+    for (const auto & s : h.warnings) {
+      if (s.find("EXPLORATION_SESSION_STOP_REQUESTED ") == 0) {
+        EXPECT_NE(s.find("EXPLORATION_RECOVERY_EXHAUSTED:NO_VERIFIED_ENDPOINT"), s.npos);
+        std::cout << strategy << " " << s << std::endl;
+        ++events;
+      }
+    }
+    EXPECT_EQ(events, 1);
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BTransientAndDefinitePendingVeto)
+{
+  ExplorerHarness h("original_mrtsp", "original_mrtsp");
+  auto & c = *h.core;
+  c.params.occ_threshold = 65;
+  auto pending = c.get_frontier_snapshot(h.pose, 0.0).frontiers;
+  ASSERT_FALSE(pending.empty());
+  c.pending_frontier_sequence = pending;
+  c.pending_frontier_selection_mode = "mrtsp";
+  c.callbacks.wait_for_action_server = [](double) {return false;};
+  c.try_send_next_goal();
+  EXPECT_FALSE(c.pending_frontier_sequence.empty());
+  EXPECT_FALSE(c.all_blocked_since_ns_);
+  auto local = make_grid(14, 14, 0);
+  local.header.frame_id = "odom";
+  c.local_costmap = OccupancyGrid2d(local);
+  c.try_send_next_goal();
+  EXPECT_FALSE(c.pending_frontier_sequence.empty());
+  EXPECT_EQ(c.blocked_reason_, "ENDPOINT_INPUT_INVALID");
+  c.local_costmap = OccupancyGrid2d(make_grid(14, 14, 0));
+  c.callbacks.wait_for_action_server = [&](double) {
+      c.costmap = OccupancyGrid2d(make_grid(14, 14, 65));
+      return true;
+    };
+  c.try_send_next_goal();
+  EXPECT_TRUE(c.pending_frontier_sequence.empty());
+  EXPECT_TRUE(c.pending_frontier_selection_mode.empty());
+  EXPECT_FALSE(c.frontier_snapshot);
+  EXPECT_TRUE(h.dispatches.empty());
+  c.pending_frontier_sequence = pending;
+  c.try_send_next_goal();
+  EXPECT_TRUE(c.pending_frontier_sequence.empty());
+  EXPECT_EQ(c.blocked_reason_, "ALL_ENDPOINTS_BLOCKED");
+  c.callbacks.wait_for_action_server = [](double) {return true;};
+  h.steady_ns += 19'000'000'000LL;
+  c.costmapCallback(OccupancyGrid2d(make_grid(14, 14, 64)));
+  ASSERT_EQ(h.dispatches.size(), 1U);
+  EXPECT_FALSE(c.all_blocked_since_ns_);
+  h.steady_ns += 2'000'000'000;
+  EXPECT_FALSE(c.check_endpoint_deadline());
+  c.try_send_next_goal();
+  EXPECT_EQ(h.dispatches.size(), 1U);
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BLocalVetoAndNaturalCompletion)
+{
+  for (const bool exhausted : {true, false}) {
+    ExplorerHarness h("original_mrtsp", "original_mrtsp");
+    auto & c = *h.core;
+    c.local_costmap = OccupancyGrid2d(make_grid(14, 14, 97));
+    c.try_send_next_goal();
+    ASSERT_EQ(c.blocked_reason_, "ALL_ENDPOINTS_BLOCKED");
+    ASSERT_TRUE(c.all_blocked_since_ns_);
+    if (exhausted) {
+      c.occupancyGridCallback(OccupancyGrid2d(make_grid(14, 14, 0)));
+      EXPECT_TRUE(h.exploration_completed);
+    }
+    h.steady_ns += 20'000'000'000LL;
+    EXPECT_EQ(c.check_endpoint_deadline(), !exhausted);
+    EXPECT_TRUE(h.dispatches.empty());
+    EXPECT_EQ(h.exploration_completed, exhausted);
+    if (!exhausted) {
+      EXPECT_FALSE(c.exploration_enabled);
+      EXPECT_TRUE(std::any_of(h.warnings.begin(), h.warnings.end(), [](const auto & s) {
+          return s.find("EXPLORATION_RECOVERY_EXHAUSTED:ALL_ENDPOINTS_BLOCKED") != s.npos;
+        }));
+    }
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BInvalidAndEmpty)
+{
+  ExplorerHarness h("original_mrtsp", "original_mrtsp");
+  auto invalid = make_grid(14, 14, 0);
+  invalid.header.frame_id = "odom";
+  h.core->occupancyGridCallback(OccupancyGrid2d(invalid));
+  EXPECT_EQ(h.core->blocked_reason_, "ENDPOINT_INPUT_INVALID");
+  EXPECT_FALSE(h.exploration_completed);
+  EXPECT_TRUE(h.dispatches.empty());
+  ExplorerHarness empty("original_mrtsp", "original_mrtsp");
+  empty.core->occupancyGridCallback(OccupancyGrid2d(make_grid(14, 14, 0)));
+  EXPECT_TRUE(empty.exploration_completed);
+  EXPECT_FALSE(empty.core->all_blocked_since_ns_);
+  ExplorerHarness legacy("HEURISTIC");
+  EXPECT_FALSE(legacy.core->requires_known_endpoint());
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BArchived87023)
+{
+  const char * path = std::getenv("TAG_CH2_87023_FIXTURE");
+  if (!path) {GTEST_SKIP() << "Use test/prepare_v633b_replay.py with the private 87023 archive";}
+  std::string root = std::string(path) + "/";
+  std::ifstream cases(root + "cases");
+  double dx, dy, x, y, z, w;
+  ASSERT_TRUE(cases >> dx >> dy >> x >> y >> z >> w);
+  for (int i = 0; i < 9; ++i) {
+    SCOPED_TRACE(i);
+    ExplorerHarness h("original_mrtsp", "original_mrtsp");
+    h.pose = make_pose(x + dx, y + dy);
+    h.pose.orientation.z = z;
+    h.pose.orientation.w = w;
+    auto & c = *h.core;
+    c.params.frontier_map_optimization_enabled = true;
+    c.params.occ_threshold = 65;
+    c.params.frontier_candidate_min_goal_distance_m = 0.8;
+    c.params.frontier_selection_min_distance = 0.8;
+    c.params.escape_enabled = true;
+    c.params.dp_solver_candidate_limit = 12;
+    c.params.dp_planning_horizon = 8;
+    c.params.goal_skip_on_blocked_goal = true;
+    c.params.tag_ch2_candidate_export_enabled = false;
+    for (int j = 0; j < 3; ++j) {
+      int id, width, height;
+      int64_t stamp;
+      std::string frame;
+      double res, ox, oy;
+      ASSERT_TRUE(cases >> id >> frame >> stamp >> width >> height >> res >> ox >> oy);
+      ASSERT_EQ(id, i * 3 + j);
+      auto m = make_grid(width, height, 0);
+      m.header.frame_id = frame;
+      m.header.stamp.sec = stamp / 1000000000;
+      m.header.stamp.nanosec = stamp % 1000000000;
+      m.info.resolution = res;
+      m.info.origin.position.x = ox;
+      m.info.origin.position.y = oy;
+      ASSERT_TRUE(std::ifstream(root + std::to_string(id), std::ios::binary).read(
+          reinterpret_cast<char *>(m.data.data()), m.data.size()));
+      if (j == 0) {c.ingestRawMapUpdate(OccupancyGrid2d(m));}
+      if (j == 1) {c.costmap = OccupancyGrid2d(m);}
+      if (j == 2) {
+        c.local_costmap = OccupancyGrid2d(m);
+        h.ros_ns = stamp;
+        c.callbacks.lookup_grid_tf = [=](auto &, auto &, int64_t t) {
+            EXPECT_EQ(t, stamp);
+            geometry_msgs::msg::TransformStamped tf;
+            tf.header = m.header;
+            tf.child_frame_id = "map";
+            tf.transform.rotation.w = 1;
+            tf.transform.translation.x = -dx;
+            tf.transform.translation.y = -dy;
+            return std::optional<geometry_msgs::msg::TransformStamped>{tf};
+          };
+      }
+    }
+    c.try_send_next_goal();
+    ASSERT_TRUE(c.frontier_snapshot);
+    const auto & pool = c.frontier_snapshot->frontiers;
+    ASSERT_FALSE(pool.empty());
+    auto options = c.frontier_search_options();
+    ASSERT_TRUE(options.require_known_endpoint);
+    options.require_known_endpoint = false;
+    auto previous = get_frontier(h.pose, *c.decision_map, *c.costmap, c.local_costmap,
+      c.frontier_snapshot->min_goal_distance, true, options);
+    ASSERT_EQ(previous.frontiers.size(), pool.size() + c.frontier_snapshot->endpoint_excluded);
+    int changed = 0;
+    size_t retained = 0;
+    for (const auto & old : previous.frontiers) {
+      ASSERT_TRUE(old.goal_point);
+      const auto global = world_point_cost(c.costmap, *old.goal_point);
+      const bool valid = world_point_cost(c.map, *old.goal_point) == 0 &&
+        global && *global >= 0 && *global < 65;
+      if (retained == pool.size() || pool[retained].start_cell != old.start_cell) {
+        EXPECT_FALSE(valid) << "excluded a valid endpoint";
+        continue;
+      }
+      const auto & f = pool[retained++];
+      EXPECT_EQ(valid, old.goal_point == f.goal_point);
+      EXPECT_EQ(old.center_cell, f.center_cell);
+      EXPECT_EQ(old.centroid, f.centroid);
+      EXPECT_EQ(old.size, f.size);
+      ASSERT_TRUE(f.goal_point);
+      EXPECT_EQ(world_point_cost(c.map, *f.goal_point), 0);
+      auto cost = world_point_cost(c.costmap, *f.goal_point);
+      ASSERT_TRUE(cost);
+      EXPECT_GE(*cost, 0);
+      EXPECT_LT(*cost, 65);
+      if (old.goal_point != f.goal_point) {++changed;}
+    }
+    EXPECT_EQ(retained, pool.size());
+    EXPECT_GT(changed, 0);
+    const auto original_order = c.build_mrtsp_frontier_sequence(previous.frontiers, h.pose);
+    ASSERT_EQ(original_order.size(), 8U);
+    size_t old_unknown = 0;
+    for (const auto & target : original_order) {
+      ASSERT_TRUE(target.goal_point);
+      if (world_point_cost(c.costmap, *target.goal_point) == -1) {++old_unknown;}
+    }
+    EXPECT_GT(old_unknown, 0U);
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    ASSERT_TRUE(h.decision_ids.empty());
+    const auto & req = h.dispatches.front();
+    EXPECT_EQ(req.frontier_sequence.size(), 8U);
+    const auto & p = req.goal_pose.pose.position;
+    ASSERT_TRUE(req.frontier);
+    EXPECT_EQ(req.frontier->goal_point, std::make_pair(p.x, p.y));
+    EXPECT_EQ(world_point_cost(c.map, {p.x, p.y}), 0);
+    EXPECT_FALSE(c.endpoint_cost_status({p.x, p.y}, "dispatch"));
+    std::cout << "87023 sample=" << i << " old_unknown=" << old_unknown
+              << " retained=" << pool.size() << " excluded=" << c.frontier_snapshot->endpoint_excluded
+              << " changed=" << changed
+              << " dispatch=" << p.x << "," << p.y << std::endl;
+  }
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V633BKnownEndpointNativeParity)
+{
+  ExplorerHarness h("original_mrtsp", "original_mrtsp");
+  auto & c = *h.core;
+  c.params.dp_solver_candidate_limit = 12;
+  c.params.dp_planning_horizon = 8;
+  auto m = make_grid(40, 40, 0);
+  c.costmap = OccupancyGrid2d(m);
+  c.local_costmap = OccupancyGrid2d(m);
+  for (int i = 0; i < 16; ++i) {
+    for (int y = 0; y < 3; ++y) {
+      for (int x = 0; x < 3; ++x) {
+        m.data[(7 + i / 4 * 9 + y) * 40 + 7 + i % 4 * 9 + x] = -1;
+      }
+    }
+  }
+  c.ingestRawMapUpdate(OccupancyGrid2d(m));
+  c.refresh_decision_map();
+  auto options = c.frontier_search_options();
+  options.require_known_endpoint = false;
+  const auto old = get_frontier(h.pose, *c.decision_map, *c.costmap, c.local_costmap,
+    0.0, true, options);
+  ASSERT_EQ(old.frontiers.size(), 16U);
+  const auto expected = c.build_mrtsp_frontier_sequence(old.frontiers, h.pose);
+  ASSERT_EQ(expected.size(), 8U);
+  c.mrtsp_order_cache.reset();
+  c.try_send_next_goal();
+  ASSERT_EQ(h.dispatches.size(), 1U);
+  ASSERT_TRUE(c.frontier_snapshot);
+  const auto & pool = c.frontier_snapshot->frontiers;
+  ASSERT_EQ(pool.size(), old.frontiers.size());
+  for (size_t i = 0; i < pool.size(); ++i) {
+    EXPECT_EQ(pool[i].goal_point, old.frontiers[i].goal_point);
+    EXPECT_EQ(pool[i].center_cell, old.frontiers[i].center_cell);
+  }
+  const auto & actual = h.dispatches.front().frontier_sequence;
+  ASSERT_EQ(actual.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(actual[i].goal_point, expected[i].goal_point);
+    EXPECT_EQ(actual[i].center_cell, expected[i].center_cell);
   }
 }
 

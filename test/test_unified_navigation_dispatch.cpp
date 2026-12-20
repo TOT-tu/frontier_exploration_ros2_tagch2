@@ -177,9 +177,11 @@ TEST(UnifiedNavigationDispatch, LocalGridRotationBoundsAndFailureStates)
   EXPECT_EQ(check(), "LOCAL_GRID_STALE_OR_FUTURE");
 }
 
-TEST(UnifiedNavigationDispatch, ActiveCheckTracksTransformedAdjustedGoalForBothPolicies)
+TEST(UnifiedNavigationDispatch, ActiveCheckTracksTransformedGoalWithAndWithoutAdjustment)
 {
-  for (bool tag : {false, true}) {
+  for (int scenario = 0; scenario < 4; ++scenario) {
+    const bool tag = scenario % 2;
+    const bool explicit_endpoint = scenario >= 2;
     auto capture = std::make_shared<DispatchCapture>();
     FrontierSequence unused;
     const auto pose = make_pose(4, 4, 0);
@@ -189,12 +191,22 @@ TEST(UnifiedNavigationDispatch, ActiveCheckTracksTransformedAdjustedGoalForBothP
     auto m = make_grid(14, 14, 0);
     m.header.frame_id = "odom";
     core->local_costmap = OccupancyGrid2d(m);
-    const FrontierLike near{{4.1, 4.1}, {4.1, 4.1}, 10};
+    FrontierLike near{{4.1, 4.1}, {4.1, 4.1}, 10};
+    if (!explicit_endpoint) {
+      near.goal_point.reset();
+    } else if (tag) {
+      core->params.tag_ch2_selection_strategy = "FULL_PLANCOST_DP_V1";
+    }
     ASSERT_TRUE(tag ? core->send_selected_frontier_goal(near, pose, "ONLINE_SELECTED", "test") :
       core->send_frontier_goal({near}, pose, "test", false));
     ASSERT_TRUE(capture->dispatched);
     const auto & p = capture->request.goal_pose.pose.position;
-    ASSERT_GT(std::hypot(p.x - 4.1, p.y - 4.1), 1.0);
+    if (explicit_endpoint) {
+      ASSERT_DOUBLE_EQ(p.x, 4.1);
+      ASSERT_DOUBLE_EQ(p.y, 4.1);
+    } else {
+      ASSERT_GT(std::hypot(p.x - 4.1, p.y - 4.1), 1.0);
+    }
     auto handle = std::make_shared<TestGoalHandle>();
     core->goal_response_callback(core->current_dispatch_id, handle, true, "");
     const auto cell = OccupancyGrid2d(m).worldToMap(p.x, p.y);
@@ -259,12 +271,13 @@ TEST(UnifiedNavigationDispatch, BlockedSelectedFrontierIsRejectedBeforeActionDis
   EXPECT_FALSE(capture->dispatched);
 }
 
-TEST(UnifiedNavigationDispatch, NearTargetAdjustmentIsSharedByOriginalAndTag)
+TEST(UnifiedNavigationDispatch, NearTargetAdjustmentIsSharedForLegacyCenterOnlyInputs)
 {
   const auto current = make_pose(4.0, 4.0, 0.9);
   auto original_capture = std::make_shared<DispatchCapture>(); FrontierSequence ignored;
   auto original = make_core(false, original_capture, ignored, current, 2.0);
-  const FrontierLike near_frontier{{4.1, 4.1}, {4.1, 4.1}, 10};
+  FrontierLike near_frontier{{4.1, 4.1}, {4.1, 4.1}, 10};
+  near_frontier.goal_point.reset();
   ASSERT_TRUE(original->send_frontier_goal({near_frontier}, current, "near", false));
   ASSERT_TRUE(original_capture->dispatched);
 
@@ -276,8 +289,8 @@ TEST(UnifiedNavigationDispatch, NearTargetAdjustmentIsSharedByOriginalAndTag)
   const auto & original_pose = original_capture->request.goal_pose;
   const auto & tag_pose = tag_capture->request.goal_pose;
   const double adjustment = std::hypot(
-    original_pose.pose.position.x - near_frontier.goal_point->first,
-    original_pose.pose.position.y - near_frontier.goal_point->second);
+    original_pose.pose.position.x - near_frontier.center_point.first,
+    original_pose.pose.position.y - near_frontier.center_point.second);
   EXPECT_GT(adjustment, 0.0);
   EXPECT_DOUBLE_EQ(original_pose.pose.position.x, tag_pose.pose.position.x);
   EXPECT_DOUBLE_EQ(original_pose.pose.position.y, tag_pose.pose.position.y);
@@ -286,6 +299,19 @@ TEST(UnifiedNavigationDispatch, NearTargetAdjustmentIsSharedByOriginalAndTag)
   EXPECT_EQ(original_capture->request.frontier->centroid, tag_capture->request.frontier->centroid);
   EXPECT_EQ(original_capture->request.goal_kind, "frontier");
   EXPECT_EQ(tag_capture->request.goal_kind, "tag_ch2_refinement");
+}
+
+TEST(UnifiedNavigationDispatch, LegacyTagStillAdjustsExplicitNearTarget)
+{
+  const auto pose = make_pose(4.0, 4.0, 0.9);
+  auto capture = std::make_shared<DispatchCapture>();
+  FrontierSequence ignored;
+  auto core = make_core(true, capture, ignored, pose, 2.0);
+  const FrontierLike near{{4.1, 4.1}, {4.1, 4.1}, 10};
+  ASSERT_TRUE(core->send_selected_frontier_goal(near, pose, "ONLINE_SELECTED", "legacy"));
+  ASSERT_TRUE(capture->dispatched);
+  const auto & p = capture->request.goal_pose.pose.position;
+  EXPECT_GT(std::hypot(p.x - 4.1, p.y - 4.1), 1.0);
 }
 
 TEST(UnifiedNavigationDispatch, NearTargetWithoutEligibleReplacementKeepsCandidateEndpoint)

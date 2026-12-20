@@ -644,6 +644,12 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
       RCLCPP_ERROR(this->get_logger(), "%s", message.c_str());
     };
   core_ = std::make_unique<FrontierExplorerCore>(params_, callbacks);
+  // Check even when the map streams go silent. Never schedule an extra decision.
+  if (core_->requires_known_endpoint()) {
+    endpoint_watchdog_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
+        core_->check_endpoint_deadline();
+      });
+  }
   runtime_state_ = RuntimeState::COLD_IDLE;
   if (!autostart_) {
     core_->stop_exploration_session("Frontier exploration initialized in cold idle mode");

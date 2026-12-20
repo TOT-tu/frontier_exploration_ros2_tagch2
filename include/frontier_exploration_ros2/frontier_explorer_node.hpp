@@ -187,6 +187,7 @@ private:
   rclcpp::TimerBase::SharedPtr map_autodetect_timer_;
   rclcpp::TimerBase::SharedPtr map_processing_timer_;
   rclcpp::TimerBase::SharedPtr suppression_watchdog_timer_;
+  rclcpp::TimerBase::SharedPtr endpoint_watchdog_;
   rclcpp::TimerBase::SharedPtr control_timer_;
   rclcpp::TimerBase::SharedPtr stop_completion_timer_;
   rclcpp::TimerBase::SharedPtr deferred_shutdown_timer_;

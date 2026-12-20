@@ -98,6 +98,7 @@ nav_msgs::msg::OccupancyGrid build_grid(int width, int height, int default_value
 {
   // Shared synthetic grid builder for map/costmap-only unit scenarios.
   nav_msgs::msg::OccupancyGrid msg;
+  msg.header.frame_id = "map";
   msg.info.width = static_cast<uint32_t>(width);
   msg.info.height = static_cast<uint32_t>(height);
   msg.info.resolution = 1.0;
@@ -549,6 +550,7 @@ TEST(PreemptionFlowTests, DispatchSkipsBlockedFrontierAndUsesNextSequenceTarget)
   FrontierExplorerCore core(params, FrontierExplorerCoreCallbacks{});
   auto costmap_msg = build_grid(20, 20, 0);
   set_cell(costmap_msg, 1, 1, 60);
+  core.map = OccupancyGrid2d(build_grid(20, 20, 0));
   core.costmap = OccupancyGrid2d(costmap_msg);
 
   int dispatch_calls = 0;
@@ -627,6 +629,7 @@ TEST(PreemptionFlowTests, MrtspDispatchSkipsReplacementPointsThatRemainTooCloseT
   FrontierExplorerCore core(params, FrontierExplorerCoreCallbacks{});
   auto map_msg = build_grid(20, 20, 0);
   auto costmap_msg = build_grid(20, 20, 100);
+  set_cell(costmap_msg, 5, 5, 0);  // The unadjusted center must pass the initial veto.
   set_cell(costmap_msg, 4, 3, 0);
   set_cell(costmap_msg, 7, 5, 0);
   core.map = OccupancyGrid2d(map_msg);
@@ -783,6 +786,7 @@ TEST(PreemptionFlowTests, FrontierCostStatusUsesConfiguredOccupancyThreshold)
   FrontierExplorerCore core(params, FrontierExplorerCoreCallbacks{});
   auto costmap_msg = build_grid(20, 20, 0);
   set_cell(costmap_msg, 1, 1, 55);
+  core.map = OccupancyGrid2d(build_grid(20, 20, 0));
   core.costmap = OccupancyGrid2d(costmap_msg);
 
   const auto target = std::optional<FrontierLike>{make_frontier(1.0, 1.0)};

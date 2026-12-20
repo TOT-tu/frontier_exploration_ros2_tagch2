@@ -258,6 +258,15 @@ public:
     const geometry_msgs::msg::Pose & current_pose) const;
 
   void try_send_next_goal();
+  bool requires_known_endpoint() const noexcept
+  {
+    return params.tag_ch2_decision_mode == "original_mrtsp" ||
+           (params.tag_ch2_decision_mode == "tag_ch2_refinement" && is_full_plancost_strategy());
+  }
+  bool check_endpoint_deadline();
+  void wait_for_verified_endpoint(const std::string & reason);
+  bool endpoint_log_due() const;
+
   // Recovery gate shared by every scheduler source (map/costmap/timer).
   // While set, no new decision or navigation goal may be requested.
   bool is_full_plancost_strategy() const noexcept
@@ -347,6 +356,9 @@ public:
   using FeedbackPoint = std::pair<double, double>;
   std::map<FeedbackPoint, FeedbackPoint> blocked_endpoints_;
   std::optional<int64_t> all_blocked_since_ns_;
+  int64_t blocked_last_log_ns_{0};
+  uint64_t blocked_rounds_{0};
+  std::string blocked_reason_;
 
   std::optional<std::string> frontier_cost_status(
     const std::optional<FrontierLike> & frontier) const;
@@ -434,13 +446,13 @@ public:
     const std::string & goal_kind,
     const std::optional<FrontierLike> & frontier,
     const FrontierSequence & frontier_sequence,
-    const std::string & description);
+    const std::string & description, bool * rejected = nullptr);
 
   bool send_frontier_goal(
     const FrontierSequence & frontier_sequence,
     const geometry_msgs::msg::Pose & current_pose,
     const std::string & description,
-    bool bypass_min_distance_dispatch = false);
+    bool bypass_min_distance_dispatch = false, bool * rejected = nullptr);
 
   // Dispatch a TAG_CH2-selected frontier through the same goal construction
   // and safety path as Original MRTSP.  The decision result carries only a

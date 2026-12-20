@@ -429,7 +429,7 @@ TEST(FrontierSnapshotTests, SnapshotCacheHitsOnSameGenerationsAndRobotCell)
   EXPECT_EQ(core->frontier_snapshot_cache_hits, 1);
 }
 
-TEST(FrontierSnapshotTests, SnapshotReusesCacheWhenOnlyRawMapGenerationChanges)
+TEST(FrontierSnapshotTests, SnapshotRevalidatesEndpointsWhenOnlyRawMapGenerationChanges)
 {
   auto core = make_snapshot_core();
   int call_count = 0;
@@ -452,8 +452,8 @@ TEST(FrontierSnapshotTests, SnapshotReusesCacheWhenOnlyRawMapGenerationChanges)
   core->map_generation += 1;
   core->get_frontier_snapshot(make_pose(1.0, 1.0), 0.3);
 
-  EXPECT_EQ(call_count, 1);
-  EXPECT_EQ(core->frontier_snapshot_cache_hits, 1);
+  EXPECT_EQ(call_count, 2);
+  EXPECT_EQ(core->frontier_snapshot_cache_hits, 0);
 }
 
 TEST(FrontierSnapshotTests, RefreshDecisionMapSkipsGenerationBumpWhenOutputIsUnchanged)
@@ -712,7 +712,7 @@ TEST(FrontierSnapshotTests, GetFrontierSnapshotRefreshesDirtyDecisionMapBeforeCa
   ASSERT_TRUE(core->decision_map_dirty);
   core->get_frontier_snapshot(make_pose(1.0, 1.0), 0.3);
 
-  EXPECT_EQ(call_count, 1);
+  EXPECT_EQ(call_count, 2);
   EXPECT_FALSE(core->decision_map_dirty);
 }
 

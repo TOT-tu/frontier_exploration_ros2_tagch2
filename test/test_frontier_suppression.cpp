@@ -75,6 +75,7 @@ FrontierCandidate make_candidate(double x, double y)
 nav_msgs::msg::OccupancyGrid build_grid(int width, int height, int default_value)
 {
   nav_msgs::msg::OccupancyGrid msg;
+  msg.header.frame_id = "map";
   msg.info.width = static_cast<uint32_t>(width);
   msg.info.height = static_cast<uint32_t>(height);
   msg.info.resolution = 1.0;

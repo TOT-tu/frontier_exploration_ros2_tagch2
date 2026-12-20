@@ -32,6 +32,12 @@ namespace frontier_exploration_ros2
 namespace
 {
 
+bool transient_endpoint_input(const std::string & failure)
+{
+  return failure.find("LOCAL_TF_") == 0 || failure.find("LOCAL_GRID_") == 0 ||
+         failure == "GLOBAL_GRID_INVALID" || failure == "GLOBAL_GRID_FRAME_INVALID";
+}
+
 std::string stop_reason_category(const std::string & reason)
 {
   if (reason.rfind("EXPLORATION_RECOVERY_EXHAUSTED:", 0U) == 0U) {
@@ -119,6 +125,44 @@ bool FrontierExplorerCore::tag_ch2_input_refresh_budget_exhausted(std::string * 
   return count_exhausted || time_exhausted;
 }
 
+bool FrontierExplorerCore::endpoint_log_due() const
+{
+  return !all_blocked_since_ns_ || callbacks.steady_now_ns() - blocked_last_log_ns_ >= 5'000'000'000LL;
+}
+
+bool FrontierExplorerCore::check_endpoint_deadline()
+{
+  if (!exploration_enabled || !all_blocked_since_ns_ ||
+    callbacks.steady_now_ns() - *all_blocked_since_ns_ < 20'000'000'000LL)
+  {
+    return false;
+  }
+  callbacks.log_warn("ENDPOINT_WAIT_EXHAUSTED rounds=" + std::to_string(blocked_rounds_) +
+    " reason=" + blocked_reason_);
+  stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:" + blocked_reason_);
+  return true;
+}
+
+void FrontierExplorerCore::wait_for_verified_endpoint(const std::string & reason)
+{
+  const auto now = callbacks.steady_now_ns();
+  const bool report = endpoint_log_due() || blocked_reason_ != reason;
+  if (!all_blocked_since_ns_) {
+    all_blocked_since_ns_ = now;
+    blocked_rounds_ = 0;
+  }
+  ++blocked_rounds_;
+  blocked_reason_ = reason;
+  if (report) {
+    blocked_last_log_ns_ = now;
+    callbacks.log_warn("ENDPOINT_WAIT reason=" + reason + " rounds=" +
+      std::to_string(blocked_rounds_) + " elapsed_ns=" +
+      std::to_string(now - *all_blocked_since_ns_) + " map=" +
+      std::to_string(map_generation) + " global=" + std::to_string(costmap_generation));
+  }
+  check_endpoint_deadline();
+}
+
 void FrontierExplorerCore::try_send_next_goal()
 {
   // Main scheduler entrypoint: exits early unless maps, pose, and lifecycle gates are ready.
@@ -126,6 +170,7 @@ void FrontierExplorerCore::try_send_next_goal()
     return;
   }
 
+  if (check_endpoint_deadline()) {return;}
   if (return_to_start_completed) {
     // Exploration is fully finished.
     return;
@@ -184,19 +229,8 @@ void FrontierExplorerCore::try_send_next_goal()
 
   const auto wait_for_endpoint = [this](const FrontierSnapshot & state) {
       if (!state.endpoint_input_invalid && !state.endpoint_excluded) {return false;}
-      const auto now = callbacks.steady_now_ns();
-      if (!all_blocked_since_ns_) {
-        all_blocked_since_ns_ = now;
-        callbacks.log_warn("FULL_ENDPOINT_WAIT: no verified endpoint");
-      }
-      if (tag_ch2_input_refresh_budget_exhausted(nullptr) ||
-        now - *all_blocked_since_ns_ >=
-        static_cast<int64_t>(params.tag_ch2_input_refresh_max_wall_time_s * 1.0e9))
-      {
-        stop_exploration_session(state.endpoint_input_invalid ?
-          "EXPLORATION_RECOVERY_EXHAUSTED:ENDPOINT_INPUT_INVALID" :
-          "EXPLORATION_RECOVERY_EXHAUSTED:NO_VERIFIED_ENDPOINT");
-      }
+      wait_for_verified_endpoint(state.endpoint_input_invalid ?
+        "ENDPOINT_INPUT_INVALID" : "NO_VERIFIED_ENDPOINT");
       return true;
     };
   if (snapshot.frontiers.empty() && wait_for_endpoint(snapshot)) {return;}
@@ -544,7 +578,6 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
   tag_ch2_pending_robot_pose_.reset();
   const bool dispatched = send_selected_frontier_goal(frontier, *current_pose, status, reason);
   if (dispatched) {
-    all_blocked_since_ns_.reset();
     // A trusted dispatch starts a fresh recovery window.  The lifetime query
     // budget remains owned by the online decision node and is never reset here.
     tag_ch2_input_refresh_failure_count_ = 0U;
@@ -849,13 +882,7 @@ bool FrontierExplorerCore::apply_block_feedback(
   }
   // Count continuous starvation in steady time, not the number of map callbacks.
   if (sequence.empty() && removed) {
-    const auto now = callbacks.steady_now_ns();
-    if (!all_blocked_since_ns_) {all_blocked_since_ns_ = now;}
-    if (tag_ch2_input_refresh_budget_exhausted(nullptr) || now - *all_blocked_since_ns_ >=
-      static_cast<int64_t>(params.tag_ch2_input_refresh_max_wall_time_s * 1.0e9))
-    {
-      stop_exploration_session("EXPLORATION_RECOVERY_EXHAUSTED:ALL_ENDPOINTS_BLOCKED");
-    }
+    wait_for_verified_endpoint("ALL_ENDPOINTS_BLOCKED");
   }
   return removed;
 }
@@ -1630,14 +1657,16 @@ bool FrontierExplorerCore::dispatch_pending_frontier_goal(
   const std::string selection_mode = pending_frontier_selection_mode.empty() ?
     "mrtsp" : pending_frontier_selection_mode;
 
+  bool rejected = false;
   const bool dispatched = send_frontier_goal(
     frontier_sequence,
     *pose,
     "Sending updated frontier goal (" + selection_mode + "): " +
-    describe_frontier(frontier_sequence.front()));
+    describe_frontier(frontier_sequence.front()), false, &rejected);
 
-  if (dispatched) {
-    // Consume pending sequence only after successful dispatch to preserve at-least-once intent.
+  if (dispatched || rejected) {
+    // A stale replacement must yield to fresh search. Preserve transient server/TF waits.
+    if (rejected) {frontier_snapshot.reset();}
     pending_frontier_sequence.clear();
     tag_ch2_preemption_pending_ = false;
     pending_frontier_selection_mode.clear();
@@ -1652,6 +1681,8 @@ bool FrontierExplorerCore::dispatch_pending_frontier_goal(
 
 void FrontierExplorerCore::handle_exploration_complete(const geometry_msgs::msg::Pose & current_pose)
 {
+  // A valid, exhausted frontier search closes the wait before any return trip.
+  all_blocked_since_ns_.reset();
   callbacks.on_exploration_complete();
   request_completion_return(current_pose);
 }
@@ -1710,7 +1741,7 @@ bool FrontierExplorerCore::send_pose_goal(
   const std::string & goal_kind,
   const std::optional<FrontierLike> & frontier,
   const FrontierSequence & frontier_sequence,
-  const std::string & description)
+  const std::string & description, bool * rejected)
 {
   if (!exploration_enabled) {
     // Final lifecycle gate for any queued dispatch path that outlives Stop handling.
@@ -1729,15 +1760,22 @@ bool FrontierExplorerCore::send_pose_goal(
     return false;
   }
 
-  if (frontier && (params.goal_skip_on_blocked_goal || goal_kind == "tag_ch2_refinement")) {
+  if (frontier && (requires_known_endpoint() || params.goal_skip_on_blocked_goal ||
+    goal_kind == "tag_ch2_refinement"))
+  {
     const auto & ctx = pending_tag_ch2_dispatch_context_;
     const auto & position = goal_pose.pose.position;
     bool occupied = false;
-    if (goal_pose.header.frame_id != params.global_frame ||
-      endpoint_cost_status(
-        {position.x, position.y}, "dispatch", ctx ? ctx->decision_id : 0,
-        ctx ? ctx->batch_id : 0, &occupied))
-    {
+    const auto failure = goal_pose.header.frame_id != params.global_frame ?
+      std::optional<std::string>{"GLOBAL_GRID_FRAME_INVALID"} :
+      endpoint_cost_status({position.x, position.y}, "dispatch", ctx ? ctx->decision_id : 0,
+        ctx ? ctx->batch_id : 0, &occupied);
+    if (failure) {
+      if (requires_known_endpoint() && goal_kind == "frontier") {
+        const bool transient = transient_endpoint_input(*failure);
+        if (rejected) {*rejected = !transient;}
+        wait_for_verified_endpoint(transient ? "ENDPOINT_INPUT_INVALID" : "ALL_ENDPOINTS_BLOCKED");
+      }
       if (occupied && ctx && is_full_plancost_strategy()) {
         blocked_endpoints_[frontier_position(*frontier)] = {position.x, position.y};
       }
@@ -1746,6 +1784,8 @@ bool FrontierExplorerCore::send_pose_goal(
       return false;
     }
   }
+  if (check_endpoint_deadline()) {return false;}
+  all_blocked_since_ns_.reset();
   dispatch_goal_request(
     params.navigate_to_pose_action_name,
     goal_pose,
@@ -1760,16 +1800,17 @@ bool FrontierExplorerCore::send_frontier_goal(
   const FrontierSequence & frontier_sequence,
   const geometry_msgs::msg::Pose & current_pose,
   const std::string & description,
-  bool bypass_min_distance_dispatch)
+  bool bypass_min_distance_dispatch, bool * rejected)
 {
   if (frontier_sequence.empty()) {
     return false;
   }
 
+  bool transient = false;
   std::size_t dispatch_index = 0U;
   for (; dispatch_index < frontier_sequence.size(); ++dispatch_index) {
     const auto & candidate_frontier = frontier_sequence[dispatch_index];
-    if (!params.goal_skip_on_blocked_goal) {
+    if (!params.goal_skip_on_blocked_goal && !requires_known_endpoint()) {
       break;
     }
 
@@ -1778,12 +1819,19 @@ bool FrontierExplorerCore::send_frontier_goal(
       break;
     }
 
+    transient |= transient_endpoint_input(*cost_status);
+    if (!endpoint_log_due()) {continue;}
     callbacks.log_info(
       "Skipping blocked frontier goal before dispatch: " + *cost_status +
       "; " + describe_frontier(candidate_frontier));
   }
 
   if (dispatch_index >= frontier_sequence.size()) {
+    if (requires_known_endpoint()) {
+      if (rejected) {*rejected = !transient;}
+      wait_for_verified_endpoint(transient ? "ENDPOINT_INPUT_INVALID" : "ALL_ENDPOINTS_BLOCKED");
+      return false;
+    }
     callbacks.log_info(
       "All selected frontier goals are blocked before dispatch; waiting for updated costmap or frontier data");
     return false;
@@ -1798,7 +1846,9 @@ bool FrontierExplorerCore::send_frontier_goal(
   const auto goal_pose = build_dispatch_goal_pose(
     dispatch_sequence.front(),
     current_pose,
-    bypass_min_distance_dispatch);
+    // An explicit qualified cluster endpoint must not drift to a different free cell.
+    bypass_min_distance_dispatch ||
+    (requires_known_endpoint() && dispatch_sequence.front().goal_point.has_value()));
   if (debug_outputs_enabled()) {
     callbacks.publish_selected_frontier_pose(goal_pose);
   }
@@ -1811,7 +1861,7 @@ bool FrontierExplorerCore::send_frontier_goal(
     "frontier",
     dispatch_sequence.front(),
     dispatch_sequence,
-    dispatch_description);
+    dispatch_description, rejected);
 }
 
 void FrontierExplorerCore::dispatch_goal_request(

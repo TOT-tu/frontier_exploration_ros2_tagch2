@@ -213,7 +213,7 @@ bool FrontierExplorerCore::frontier_snapshot_matches(
   // FULL also consumes the raw map, even if optimization hid a changed cell.
   return (
     snapshot.has_value() &&
-    (!is_full_plancost_strategy() || snapshot->map_generation == map_generation) &&
+    (!requires_known_endpoint() || snapshot->map_generation == map_generation) &&
     snapshot->decision_map_generation == decision_map_generation &&
     snapshot->costmap_generation == costmap_generation &&
     snapshot->local_costmap_generation == local_costmap_generation &&
@@ -255,8 +255,7 @@ FrontierSnapshot FrontierExplorerCore::get_frontier_snapshot(
   const geometry_msgs::msg::Pose & current_pose,
   double min_goal_distance)
 {
-  const bool strict = is_full_plancost_strategy() &&
-    params.tag_ch2_decision_mode == "tag_ch2_refinement";
+  const bool strict = requires_known_endpoint();
   if (strict) {
     if (!map || !costmap || !valid_endpoint_grid(*map, params.global_frame) ||
       !valid_endpoint_grid(*costmap, params.global_frame))
@@ -300,9 +299,10 @@ FrontierSnapshot FrontierExplorerCore::get_frontier_snapshot(
   const auto & audit = search_result.eligibility;
   snapshot.endpoint_input_invalid = audit.invalid_input;
   snapshot.endpoint_excluded = audit.excluded;
-  if (strict && (audit.clusters || audit.invalid_input)) {
+  if (strict && endpoint_log_due() && (audit.clusters || audit.invalid_input)) {
     std::ostringstream summary;
-    summary << "FULL_ENDPOINTS map=" << map_generation << " global=" << costmap_generation
+    summary << (is_full_plancost_strategy() ? "FULL_ENDPOINTS" : "MRTSP_ENDPOINTS")
+            << " map=" << map_generation << " global=" << costmap_generation
             << " invalid=" << audit.invalid_input << " clusters=" << audit.clusters
             << " excluded=" << audit.excluded << " raw_rejections=" << audit.raw_rejections
             << " global_rejections=" << audit.global_rejections;
@@ -506,11 +506,12 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
     sync_attempted = grid.sync_attempted();
     failure = grid.veto(point, params.occ_threshold, &trace, occupied);
   }
-  const bool strict = is_full_plancost_strategy() && params.tag_ch2_decision_mode == "tag_ch2_refinement";
+  const bool strict = requires_known_endpoint();
   if (!failure && strict && (!costmap || !valid_endpoint_grid(*costmap, params.global_frame))) {
     failure = "GLOBAL_GRID_INVALID";
   }
-  if (!failure && strict && (std::string(phase) == "selected" || std::string(phase) == "dispatch") &&
+  if (!failure && strict && (std::string(phase) == "selected" ||
+    std::string(phase) == "frontier" || std::string(phase) == "dispatch") &&
     (!map || !valid_endpoint_grid(*map, params.global_frame) ||
     world_point_cost(map, point).value_or(-1) != 0))
   {
@@ -531,7 +532,7 @@ std::optional<std::string> FrontierExplorerCore::endpoint_cost_status(
     }
     trace << " global_cost=" << (global ? std::to_string(*global) : "OUTSIDE");
   }
-  if (callbacks.log_info &&
+  if (callbacks.log_info && (std::string(phase) == "active" || endpoint_log_due()) &&
     (failure || sync_attempted || (std::string(phase) != "frontier" && std::string(phase) != "active"))) {
     callbacks.log_info(trace.str() + " result=" + failure.value_or("PASS"));
   }
