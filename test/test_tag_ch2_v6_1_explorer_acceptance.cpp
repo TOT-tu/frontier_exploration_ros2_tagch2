@@ -1364,6 +1364,14 @@ TEST(TagCh2V61ExplorerAcceptance, V633BArchived87023)
   }
 }
 
+TEST(TagCh2V61ExplorerAcceptance, V633DNativeCannotEnableFullFeedback)
+{
+  ExplorerHarness native("FULL_PLANCOST_DA_DIRECTION_V1", "original_mrtsp");
+  EXPECT_FALSE(native.core->is_full_plancost_strategy());
+  ExplorerHarness full;
+  EXPECT_TRUE(full.core->is_full_plancost_strategy());
+}
+
 TEST(TagCh2V61ExplorerAcceptance, V633BKnownEndpointNativeParity)
 {
   ExplorerHarness h("original_mrtsp", "original_mrtsp");

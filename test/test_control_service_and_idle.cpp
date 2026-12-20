@@ -942,6 +942,14 @@ protected:
   std::shared_ptr<FrontierExplorerNode> node_;
 };
 
+TEST_F(FrontierControlNodeTests, V633DRejectsCrossedStrategies)
+{
+  EXPECT_THROW(create_node(false, true, "original_mrtsp", false, false,
+    "FULL_PLANCOST_DA_DIRECTION_V1"), std::invalid_argument);
+  EXPECT_THROW(create_node(false, true, "tag_ch2_refinement", false, false,
+    "original_mrtsp"), std::invalid_argument);
+}
+
 TEST_F(FrontierControlNodeTests, GridLookupUsesMapStampAndInverseDirection)
 {
   create_node(false);

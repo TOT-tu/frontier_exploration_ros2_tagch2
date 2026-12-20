@@ -271,7 +271,8 @@ public:
   // While set, no new decision or navigation goal may be requested.
   bool is_full_plancost_strategy() const noexcept
   {
-    return params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
+    return params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
+           params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
   }
   void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting;}
   void request_tag_ch2_baseline_fallback()

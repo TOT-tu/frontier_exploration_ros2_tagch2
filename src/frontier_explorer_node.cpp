@@ -222,7 +222,7 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   this->declare_parameter<std::string>("episode_boundary_event_topic", "/explore/episode_boundary_event");
   this->declare_parameter<bool>("tag_ch2_candidate_export_enabled", false);
   this->declare_parameter<std::string>("tag_ch2_decision_mode", "original_mrtsp");
-  this->declare_parameter<std::string>("tag_ch2_selection_strategy", "FULL_PLANCOST_DA_DIRECTION_V1");
+  this->declare_parameter<std::string>("tag_ch2_selection_strategy", "original_mrtsp");
   this->declare_parameter<std::string>("ours_endgame_policy_mode", "off");
   this->declare_parameter<std::string>("ours_endgame_evidence_directory", "");
   this->declare_parameter<int>("ours_endgame_max_candidates", 2);
@@ -380,6 +380,9 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   if (!full_plancost_strategy && params_.tag_ch2_selection_strategy != "original_mrtsp") {
     throw std::invalid_argument(
       "tag_ch2_selection_strategy must be original_mrtsp or FULL_PLANCOST_* ");
+  }
+  if (full_plancost_strategy != (params_.tag_ch2_decision_mode == "tag_ch2_refinement")) {
+    throw std::invalid_argument("tag_ch2_decision_mode and tag_ch2_selection_strategy disagree");
   }
   params_.tag_ch2_candidate_export_session_id = candidate_export_enabled_ ?
     make_candidate_export_session_id() : "DISABLED";
