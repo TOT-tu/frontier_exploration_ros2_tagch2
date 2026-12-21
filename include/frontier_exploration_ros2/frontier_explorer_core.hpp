@@ -151,6 +151,7 @@ struct FrontierExplorerCoreParams
   double frontier_visit_tolerance{0.30};
   bool goal_preemption_enabled{false};
   bool goal_skip_on_blocked_goal{false};
+  bool early_zero_recheck{false};
   double goal_preemption_min_interval_s{2.0};
   // LiDAR-model geometry used only by the visible-gain helper at the target pose.
   // Maximum ray length for the target-pose visibility estimate.
@@ -643,6 +644,16 @@ public:
   // Replacement frontier debouncing and marker deduplication state.
   std::optional<FrontierLike> replacement_candidate_frontier;
   int replacement_candidate_hits{0};
+  struct ZeroProbe
+  {
+    int dispatch;
+    int generation;
+    int64_t time_ns;
+    std::weak_ptr<GoalHandleInterface> handle;
+    FrontierLike candidate;
+  };
+  bool first_unstable_seen_{false};
+  std::optional<ZeroProbe> zero_probe_;
   int replacement_required_hits{2};
   std::optional<FrontierSignature> last_published_frontier_signature;
   std::unique_ptr<FrontierSuppression> frontier_suppression_;

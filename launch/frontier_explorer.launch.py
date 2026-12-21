@@ -43,6 +43,7 @@ def _create_frontier_actions(context):
         "map_qos_autodetect_on_startup": map_qos_autodetect_on_startup,
         "map_qos_autodetect_timeout_s": map_qos_autodetect_timeout_s,
         "costmap_qos_reliability": costmap_qos_reliability,
+        "early_zero_recheck": as_bool(LaunchConfiguration("early_zero_recheck").perform(context)),
         "episode_boundary_observation_enabled": as_bool(episode_boundary_observation_enabled.perform(context)),
         "episode_boundary_episode_id": episode_boundary_episode_id,
         "episode_boundary_event_topic": episode_boundary_event_topic,
@@ -129,6 +130,7 @@ def generate_launch_description():
                 default_value="reliable",
                 description="Costmap reliability: reliable | best_effort | system_default.",
             ),
+            DeclareLaunchArgument("early_zero_recheck", default_value="false"),
             DeclareLaunchArgument(
                 "episode_boundary_observation_enabled",
                 default_value="false",

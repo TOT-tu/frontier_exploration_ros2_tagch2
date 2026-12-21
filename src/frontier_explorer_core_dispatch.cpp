@@ -1043,6 +1043,8 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   pending_costmap_search_input_update = false;
   pending_local_costmap_search_input_update = false;
   distance_completed_frontier.reset();
+  first_unstable_seen_ = false;
+  zero_probe_.reset();
   last_low_gain_reselection_time_ns.reset();
   reset_replacement_candidate_tracking();
   last_published_frontier_signature.reset();
@@ -1283,6 +1285,18 @@ double FrontierExplorerCore::frontier_snapshot_min_goal_distance_for_pose(
 
 void FrontierExplorerCore::consider_preempt_active_goal(const std::string & trigger_source)
 {
+  const auto probe_log = [this](const std::string & event) {
+      callbacks.log_info("ZERO_RECHECK dispatch_id=" + std::to_string(current_dispatch_id) +
+        " map=" + std::to_string(map_generation) + " ns=" +
+        std::to_string(callbacks.now_ns()) + " event=" + event);
+    };
+  if (zero_probe_ && (!exploration_enabled || !map || !costmap || !goal_handle ||
+    !goal_in_progress || !active_goal_frontier || cancel_request_in_progress ||
+    tag_ch2_preemption_pending_ || goal_state != GoalLifecycleState::ACTIVE ||
+    zero_probe_->dispatch != current_dispatch_id || zero_probe_->handle.lock() != goal_handle))
+  {
+    zero_probe_.reset();
+  }
   if (!exploration_enabled) {
     // A queued map/preemption callback must not revive dispatch after an immediate Stop.
     return;
@@ -1310,12 +1324,14 @@ void FrontierExplorerCore::consider_preempt_active_goal(const std::string & trig
 
   const auto current_pose = callbacks.get_current_pose();
   if (!current_pose.has_value()) {
+    zero_probe_.reset();
     // Pose uncertainty: defer preemption decision.
     return;
   }
 
   const auto active_goal_cost_status = params.goal_skip_on_blocked_goal ?
     active_endpoint_cost_status() : std::optional<std::string>{};
+  if (active_goal_cost_status) {zero_probe_.reset();}
   if (
     !active_goal_cost_status.has_value() &&
     !params.goal_preemption_enabled &&
@@ -1369,6 +1385,7 @@ if (!active_goal_cost_status.has_value()) {
   }
 
   if (revealed_completion_distance_reached) {
+    zero_probe_.reset();
     distance_completed_frontier = frontier_with_goal_point(
       *active_goal_frontier,
       *active_goal_point);
@@ -1407,6 +1424,10 @@ if (!active_goal_cost_status.has_value()) {
 
   if (visible_gain_gate_active && !revealed_completion_distance_reached) {
     visible_reveal_length = active_goal_visible_reveal_length();
+    if (zero_probe_ && (!visible_reveal_length || *visible_reveal_length != 0.0)) {
+      probe_log("GAIN_INVALID");
+      zero_probe_.reset();
+    }
     if (!visible_reveal_length.has_value()) {
       callbacks.log_warn(
         "Skipping visible reveal gain gate for the active goal; falling back to frontier snapshot reselection");
@@ -1437,10 +1458,38 @@ if (!active_goal_cost_status.has_value()) {
     const double elapsed_since_low_gain_reselection =
       static_cast<double>(now_ns - *last_low_gain_reselection_time_ns) / 1e9;
     if (elapsed_since_low_gain_reselection < params.goal_preemption_min_interval_s) {
+      // One fresh map only. Do not advance the regular clock or its stability counter.
+      if (!zero_probe_ || map_generation <= zero_probe_->generation ||
+        now_ns - zero_probe_->time_ns < 500000000LL) {return;}
+      const auto probe = *zero_probe_;
+      zero_probe_.reset();
+      FrontierSnapshot fresh;
+      try {
+        fresh = get_frontier_snapshot(*current_pose, params.frontier_candidate_min_goal_distance_m);
+      } catch (const std::out_of_range &) {
+        probe_log("INVALID_MAP");
+        return;
+      }
+      SuppressionFilterMetadata meta;
+      auto candidates = filter_frontiers_for_suppression(fresh.frontiers, &meta);
+      filter_no_progress(candidates, meta);
+      if (fresh.map_generation != map_generation || fresh.endpoint_input_invalid || candidates.empty() ||
+        frontier_exists_in_set(active_goal_frontier, candidates) ||
+        !are_frontiers_equivalent(probe.candidate, candidates.front()) ||
+        endpoint_cost_status(frontier_position(candidates.front()), "frontier"))
+      {
+        probe_log("REJECT");
+        return;
+      }
+      probe_log("CONFIRMED");
+      tag_ch2_preemption_pending_ = true;
+      request_active_goal_cancel(
+        "TAG_CH2_PREEMPTION_REQUIRES_TRUSTED_TERMINAL: TAG_CH2_STABLE_REPLACEMENT_REQUIRED");
       return;
     }
   }
   if (visible_reveal_gain_exhausted) {
+    zero_probe_.reset();
     last_low_gain_reselection_time_ns = now_ns;
     // A single low-gain observation is not sufficient to cancel the active
     // goal. Continue through the refreshed snapshot so TAG_CH2 can require a
@@ -1523,6 +1572,19 @@ if (!active_goal_cost_status.has_value()) {
     const bool stable_replacement = blocked_goal_requires_cancel ||
       has_stable_replacement_candidate(filtered_frontiers);
     if (!stable_replacement) {
+      if (params.early_zero_recheck && !first_unstable_seen_) {
+        first_unstable_seen_ = true;
+        if (visible_reveal_length && *visible_reveal_length == 0.0 &&
+          active_goal_distance > 1.0 && replacement_required_hits == 2 &&
+          replacement_candidate_hits == 1 && !snapshot.endpoint_input_invalid &&
+          goal_state == GoalLifecycleState::ACTIVE && !tag_ch2_preemption_pending_ &&
+          !endpoint_cost_status(frontier_position(filtered_frontiers.front()), "frontier"))
+        {
+          zero_probe_ = ZeroProbe{
+            current_dispatch_id, map_generation, now_ns, goal_handle, filtered_frontiers.front()};
+          probe_log("ARMED");
+        }
+      }
       const auto ref = frontier_reference_point(filtered_frontiers.front());
       const auto goal = frontier_position(filtered_frontiers.front());
       callbacks.log_info(
@@ -2043,6 +2105,8 @@ void FrontierExplorerCore::dispatch_goal_request(
   goal_handle.reset();
   // Send timestamp anchors min-interval preemption gating.
   active_goal_sent_time_ns = callbacks.now_ns();
+  first_unstable_seen_ = false;
+  zero_probe_.reset();
   last_low_gain_reselection_time_ns.reset();
   awaiting_map_refresh = false;
   callbacks.log_info(description);
@@ -2092,6 +2156,8 @@ void FrontierExplorerCore::clear_active_goal_state()
   active_action_name.clear();
   active_goal_sent_time_ns.reset();
   active_goal_blocked_reason.reset();
+  first_unstable_seen_ = false;
+  zero_probe_.reset();
   last_low_gain_reselection_time_ns.reset();
   clear_active_goal_progress_state();
   dispatch_states.clear();

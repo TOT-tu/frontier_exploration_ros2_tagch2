@@ -549,6 +549,90 @@ TEST(PreemptionFlowTests, TagCh2RequiresStableReplacementBeforeCancel)
   EXPECT_TRUE(core->tag_ch2_waiting_decision());
 }
 
+TEST(PreemptionFlowTests, EarlyZeroProbeFreshStableAndTrustedTerminal)
+{
+  for (const std::string mode : {"success", "off", "drift", "empty", "active", "boundary",
+      "blocked", "stop", "changed_handle", "gain", "same_map", "unsafe_first"}) {
+    SCOPED_TRACE(mode);
+    auto core = make_preemption_core();
+    auto handle = std::make_shared<FakeGoalHandle>();
+    core->goal_handle = handle;
+    core->params.tag_ch2_decision_mode = "tag_ch2_refinement";
+    core->params.early_zero_recheck = mode != "off";
+    core->params.goal_preemption_min_interval_s = 2.0;
+    core->params.goal_preemption_lidar_range_m = 6.0;
+    core->params.goal_preemption_lidar_min_reveal_length_m = 0.5;
+    core->replacement_required_hits = 2;
+    core->active_goal_frontier = make_frontier(mode == "boundary" ? 1.0 : 4.0, 0.0, 10);
+    int64_t now = 5000000000LL;
+    core->callbacks.now_ns = [&]() {return now;};
+    int requests = 0;
+    core->callbacks.request_tag_ch2_decision =
+      [&](std::uint64_t, const geometry_msgs::msg::Pose &, const FrontierSequence &) {
+        ++requests;
+        return true;
+      };
+    core->params.tag_ch2_selection_policy = std::make_shared<TagCh2SelectionPolicy>(
+      core->callbacks.request_tag_ch2_decision);
+    FrontierSequence pool{make_frontier(8.0, 8.0, 10)};
+    core->callbacks.frontier_search = [&](const auto &, const auto &, const auto &,
+      const auto &, double, bool) {
+        FrontierSearchResult result;
+        result.frontiers = pool;
+        result.robot_map_cell = {0, 0};
+        return result;
+      };
+    auto block = [&]() {
+        auto grid = build_grid(20, 20, 0);
+        set_cell(grid, 8, 8, 100);
+        core->costmap = OccupancyGrid2d(grid);
+        ++core->costmap_generation;
+      };
+    if (mode == "unsafe_first") {block();}
+    core->consider_preempt_active_goal("map");
+    const bool armed = mode != "off" && mode != "boundary" && mode != "unsafe_first";
+    ASSERT_EQ(core->zero_probe_.has_value(), armed);
+    now += 499999999LL;
+    ++core->map_generation;
+    core->consider_preempt_active_goal("map");
+    EXPECT_EQ(handle->cancel_calls, 0);
+    ++now;
+    if (mode == "same_map") {core->map_generation = 1;}
+    if (mode == "drift") {pool = {make_frontier(9.0, 8.0, 10)};}
+    if (mode == "empty") {pool.clear();}
+    if (mode == "active") {pool.push_back(*core->active_goal_frontier);}
+    if (mode == "blocked") {block();}
+    if (mode == "stop") {core->exploration_enabled = false;}
+    if (mode == "changed_handle") {core->goal_handle = std::make_shared<FakeGoalHandle>();}
+    if (mode == "gain") {
+      auto grid = build_grid(20, 20, 0);
+      set_cell(grid, 5, 0, -1);
+      core->map = OccupancyGrid2d(grid);
+      ASSERT_GT(core->active_goal_visible_reveal_length().value_or(0.0), 0.0);
+    }
+    core->frontier_snapshot.reset();
+    core->consider_preempt_active_goal("map");
+    EXPECT_EQ(requests, 0);
+    EXPECT_EQ(handle->cancel_calls, mode == "success" ? 1 : 0);
+    EXPECT_EQ(core->last_low_gain_reselection_time_ns.value_or(0), 5000000000LL);
+    if (mode == "success") {
+      ASSERT_EQ(core->goal_state, GoalLifecycleState::CANCELING);
+      handle->resolve_cancel(true);
+      EXPECT_EQ(requests, 0);
+      core->get_result_callback(1, action_msgs::msg::GoalStatus::STATUS_CANCELED, 0, "");
+      EXPECT_EQ(requests, 1);
+    } else if (mode == "drift" || mode == "empty") {
+      pool = {make_frontier(8.0, 8.0, 10)};
+      ++core->map_generation;
+      core->frontier_snapshot.reset();
+      now += 500000000LL;
+      core->consider_preempt_active_goal("map");
+      EXPECT_EQ(handle->cancel_calls, 0);
+      EXPECT_FALSE(core->zero_probe_.has_value());
+    }
+  }
+}
+
 TEST(PreemptionFlowTests, DispatchSkipsBlockedFrontierAndUsesNextSequenceTarget)
 {
   FrontierExplorerCoreParams params;
