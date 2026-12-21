@@ -522,6 +522,8 @@ void FrontierExplorerCore::try_send_next_goal()
       selection_context.trigger = escape_mode_active ?
         SelectionTrigger::ESCAPE_SELECTION : SelectionTrigger::INITIAL_SELECTION;
       selection_context.parameter_identity = "tag_ch2_refinement";
+      requested_map_generation_ = map_generation;
+      requested_cost_receives_ = cost_receives_;
       tag_ch2_waiting_decision_ = true;
       tag_ch2_active_decision_id_ = decision_id;
       tag_ch2_pending_frontier_sequence_ = frontier_sequence;
@@ -552,6 +554,8 @@ void FrontierExplorerCore::try_send_next_goal()
         tag_ch2_baseline_fallback_pending_ = false;
         tag_ch2_baseline_fallback_used_ = true;
       }
+      requested_map_generation_ = map_generation;
+      requested_cost_receives_ = cost_receives_;
       tag_ch2_waiting_decision_ = true;
       tag_ch2_active_decision_id_ = decision_id;
       tag_ch2_pending_frontier_sequence_ = frontier_sequence;
@@ -651,7 +655,7 @@ bool FrontierExplorerCore::accept_tag_ch2_decision(
     sequence_index,
     selected_source_index};
   tag_ch2_waiting_decision_ = false;
-  tag_ch2_recovery_waiting_ = false;
+  set_tag_ch2_recovery_waiting(false);
   tag_ch2_preemption_pending_ = false;
   tag_ch2_active_decision_id_ = 0U;
   tag_ch2_pending_frontier_sequence_.clear();
@@ -777,6 +781,8 @@ void FrontierExplorerCore::handle_tag_ch2_decision_result(
           return;
         }
         enter_recovery_wait("MAP_REBUILD_REQUIRED: " + message.reason);
+        geometry_wake_pending_ = true;
+        wake_geometry_if_ready();
         return;
       }
 
@@ -1011,7 +1017,7 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
   pending_cancel_reason.reset();
   pending_frontier_sequence.clear();
   tag_ch2_waiting_decision_ = false;
-  tag_ch2_recovery_waiting_ = false;
+  set_tag_ch2_recovery_waiting(false);
   tag_ch2_preemption_pending_ = false;
   const auto cancelled_id = tag_ch2_active_decision_id_;
   tag_ch2_last_exported_batch_id_ = 0U;

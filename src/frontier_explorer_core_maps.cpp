@@ -108,6 +108,31 @@ void FrontierExplorerCore::refresh_decision_map()
   }
 }
 
+// All scheduler callbacks run in the node's mutually exclusive callback group.
+// Consume the geometry token once, before re-entering normal decision admission.
+bool FrontierExplorerCore::wake_geometry_if_ready()
+{
+  if (!geometry_wake_pending_ || !tag_ch2_recovery_waiting_ || !exploration_enabled ||
+    goal_in_progress || tag_ch2_waiting_decision_ || !map || !costmap ||
+    map_generation <= requested_map_generation_ || cost_receives_ <= requested_cost_receives_) {
+    return false;
+  }
+  const auto & a = map->map();
+  const auto & b = costmap->map();
+  if (a.header.frame_id.empty() || a.header.frame_id != b.header.frame_id ||
+    !a.info.width || !a.info.height || a.info.width != b.info.width ||
+    a.info.height != b.info.height || !(a.info.resolution > 0.0) ||
+    a.info.resolution != b.info.resolution || a.info.origin != b.info.origin ||
+    a.data.size() != static_cast<size_t>(a.info.width) * a.info.height ||
+    b.data.size() != a.data.size()) {return false;}
+  set_tag_ch2_recovery_waiting(false);
+  if (callbacks.cancel_tag_ch2_recovery_timer) {callbacks.cancel_tag_ch2_recovery_timer();}
+  callbacks.log_info("CH2_TIMING phase=geometry_wake ns=" +
+    std::to_string(callbacks.steady_now_ns()));
+  try_send_next_goal();
+  return true;
+}
+
 void FrontierExplorerCore::ingestRawMapUpdate(const OccupancyGrid2d & map_msg)
 {
   observe_endgame_progress(map_msg);
@@ -157,6 +182,7 @@ void FrontierExplorerCore::handleUrgentRawMapUpdateForActiveGoal()
 
 void FrontierExplorerCore::processPendingMapUpdate()
 {
+  if (wake_geometry_if_ready()) {return;}
   const bool had_dirty_map = decision_map_dirty;
 
   // if (decision_map_dirty) {
@@ -186,6 +212,7 @@ void FrontierExplorerCore::occupancyGridCallback(const OccupancyGrid2d & map_msg
 {
   ingestRawMapUpdate(map_msg);
   refresh_decision_map();
+  if (wake_geometry_if_ready()) {return;}
   if (goal_in_progress && is_frontier_navigation_goal_kind(active_goal_kind)) {
     // While navigating a frontier, map updates are routed through preemption policy first.
     consider_preempt_active_goal("map");
@@ -224,6 +251,7 @@ void FrontierExplorerCore::costmapCallback(const OccupancyGrid2d & map_msg)
     return;
   }
 
+  ++cost_receives_;
   const bool costmap_changed = !same_costmap_search_input(costmap, map_msg) ||
     (requires_known_endpoint() && costmap->map().header.frame_id != map_msg.map().header.frame_id);
   costmap = map_msg;
@@ -233,6 +261,7 @@ void FrontierExplorerCore::costmapCallback(const OccupancyGrid2d & map_msg)
   }
 
   commit_deferred_costmap_search_input_updates();
+  if (wake_geometry_if_ready()) {return;}
 
   if (params.map_processing_rate_hz <= 0.0 || !decision_map_dirty) {
     try_send_next_goal();

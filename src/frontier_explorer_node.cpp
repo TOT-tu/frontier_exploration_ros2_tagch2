@@ -556,7 +556,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
   callbacks.schedule_tag_ch2_recovery_timer = [this](std::chrono::milliseconds delay) {
       if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
       const auto start_ns = handoff_ns();
-      tag_ch2_recovery_timer_ = this->create_wall_timer(delay, [this, start_ns]() {
+      const auto generation = ++recovery_generation_;
+      tag_ch2_recovery_timer_ = this->create_wall_timer(delay, [this, start_ns, generation]() {
+          if (!tag_ch2_recovery_timer_ || generation != recovery_generation_) {return;}
+          ++recovery_generation_;
           RCLCPP_INFO(get_logger(), "CH2_TIMING phase=recovery_timer ns=%lld end_ns=%lld",
             static_cast<long long>(start_ns), static_cast<long long>(handoff_ns()));
           if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}

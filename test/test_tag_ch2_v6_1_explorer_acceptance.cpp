@@ -1534,6 +1534,40 @@ TEST(TagCh2V61ExplorerAcceptance, F12_OriginalMrtspPreservedAndConfigIsolated)
   EXPECT_NE(content.find("tag_ch2_baseline_fallback_enabled: false"), std::string::npos);
   EXPECT_EQ(content.find("tag_ch2_baseline_fallback_enabled: true"), std::string::npos);
 }
+TEST(TagCh2V61ExplorerAcceptance, V641GeometryWake)
+{
+  for (int order : {0, 1, 2}) {
+    ExplorerHarness h("FULL_PLANCOST_DA_DIRECTION_V1", "tag_ch2_refinement", false, 3U, 60.0);
+    h.core->try_send_next_goal();
+    ASSERT_TRUE(h.latest_batch);
+    ResultMsg r;
+    r.session_id = h.latest_batch->session_id;
+    r.batch_id = h.latest_batch->batch_id;
+    r.decision_id = h.decision_ids.back();
+    r.status = ResultMsg::STATUS_RESTART_REQUIRED;
+    r.full_plancost_status = ResultMsg::FULL_STATUS_MAP_REBUILD_REQUIRED;
+    r.query_cleanup_confirmed = true;
+    auto costs = [&]() {h.core->costmapCallback(OccupancyGrid2d(make_grid(14,14,0)));};
+    const auto original = *h.core->map;  // Preserve the known/unknown frontier.
+    auto map = [&]() {h.core->occupancyGridCallback(original);};
+    if (order == 2) {map(); costs();}
+    h.deliver(r);
+    if (order == 0) {
+      map(); map();
+      h.core->costmapCallback(OccupancyGrid2d(make_grid(15,14,0)));
+      EXPECT_EQ(h.decision_ids.size(), 1U);
+      costs();
+    } else if (order == 1) {
+      costs(); costs(); EXPECT_EQ(h.decision_ids.size(), 1U); map();
+    }
+    EXPECT_TRUE(h.recovery_timer_cancelled);
+    EXPECT_EQ(h.decision_ids.size(), 2U);
+    map(); costs();
+    EXPECT_EQ(h.decision_ids.size(), 2U);
+    EXPECT_TRUE(h.dispatches.empty());
+  }
+}
+
 TEST(TagCh2V61ExplorerAcceptance, VerifiedExhaustionWindow)
 {
   for (const std::string strategy : {"original_mrtsp", "FULL_PLANCOST_DP_V1",

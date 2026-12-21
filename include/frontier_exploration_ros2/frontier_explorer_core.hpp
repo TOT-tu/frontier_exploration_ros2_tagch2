@@ -279,7 +279,7 @@ public:
     return params.tag_ch2_decision_mode == "tag_ch2_refinement" &&
            params.tag_ch2_selection_strategy.rfind("FULL_PLANCOST_", 0U) == 0U;
   }
-  void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting;}
+  void set_tag_ch2_recovery_waiting(bool waiting) {tag_ch2_recovery_waiting_ = waiting; if (!waiting) {geometry_wake_pending_ = false;}}
   void request_tag_ch2_baseline_fallback()
   {
     if (!is_full_plancost_strategy()) {tag_ch2_baseline_fallback_pending_ = true;}
@@ -653,6 +653,10 @@ public:
   std::uint64_t tag_ch2_last_exported_batch_id_{0U};
   bool tag_ch2_waiting_decision_{false};
   bool tag_ch2_recovery_waiting_{false};
+  bool geometry_wake_pending_{false};
+  int requested_map_generation_{0};
+  uint64_t cost_receives_{0}, requested_cost_receives_{0};
+  bool wake_geometry_if_ready();
   bool tag_ch2_baseline_fallback_pending_{false};
   bool tag_ch2_baseline_fallback_used_{false};
   std::uint64_t tag_ch2_decision_sequence_{0U};
