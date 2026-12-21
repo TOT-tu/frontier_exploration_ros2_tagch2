@@ -317,7 +317,8 @@ void FrontierExplorerCore::try_send_next_goal()
   SuppressionFilterMetadata normal_suppression_metadata;
   FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
     frontiers, &normal_suppression_metadata);
-  const bool normal_blocked = apply_block_feedback(filtered_frontiers, normal_suppression_metadata);
+  const bool normal_occupied = apply_block_feedback(filtered_frontiers, normal_suppression_metadata);
+  const bool normal_blocked = filter_no_progress(filtered_frontiers, normal_suppression_metadata) || normal_occupied;
   if (!exploration_enabled) {return;}
   observe_candidate_batch(
     FrontierDecisionExportEvent::NORMAL_SELECTION,
@@ -355,7 +356,8 @@ void FrontierExplorerCore::try_send_next_goal()
     SuppressionFilterMetadata escape_suppression_metadata;
     FrontierSequence escape_filtered_frontiers = filter_frontiers_for_suppression(
       escape_snapshot.frontiers, &escape_suppression_metadata);
-    const bool escape_blocked = apply_block_feedback(escape_filtered_frontiers, escape_suppression_metadata);
+    const bool escape_occupied = apply_block_feedback(escape_filtered_frontiers, escape_suppression_metadata);
+    const bool escape_blocked = filter_no_progress(escape_filtered_frontiers, escape_suppression_metadata) || escape_occupied;
     if (!exploration_enabled) {return;}
     observe_candidate_batch(
       FrontierDecisionExportEvent::ESCAPE_SELECTION,
@@ -714,7 +716,10 @@ void FrontierExplorerCore::handle_tag_ch2_decision_result(
       " matrix=" + std::to_string(message.matrix_revision) + " cleanup=confirmed");
   }
 
-  const auto enter_recovery_wait = [this](const std::string & cancel_detail) {
+  const auto enter_recovery_wait = [this, &message](const std::string & cancel_detail) {
+      callbacks.log_info("CH2_TIMING phase=recovery_begin session=" + message.session_id +
+        " decision=" + std::to_string(message.decision_id) +
+        " ns=" + std::to_string(callbacks.steady_now_ns()));
       tag_ch2_recovery_waiting_ = true;
       if (callbacks.publish_tag_ch2_decision_cancel) {
         callbacks.publish_tag_ch2_decision_cancel(
@@ -938,6 +943,23 @@ void FrontierExplorerCore::cancel_tag_ch2_decision(const std::string & reason)
   callbacks.log_warn("TAG_CH2 decision cancelled: " + reason);
 }
 
+bool FrontierExplorerCore::filter_no_progress(
+  FrontierSequence & sequence, SuppressionFilterMetadata & metadata)
+{
+  if (!is_full_plancost_strategy()) {return false;}
+  const auto now = callbacks.now_ns();
+  const auto before = sequence.size();
+  for (std::size_t i = before; i-- > 0;) {
+    if (no_progress_memory_.contains(frontier_position(sequence[i]), now)) {
+      metadata.runtime_active = true;
+      metadata.retained_source_indices.erase(metadata.retained_source_indices.begin() + i);
+      sequence.erase(sequence.begin() + i);
+    }
+  }
+  // A nonempty input emptied here must wait, never signal frontier exhaustion.
+  return before != sequence.size();
+}
+
 bool FrontierExplorerCore::apply_block_feedback(
   FrontierSequence & sequence, SuppressionFilterMetadata & metadata)
 {
@@ -970,6 +992,8 @@ void FrontierExplorerCore::reset_exploration_runtime_state(bool clear_maps)
 {
   frontier_terminal_verified_ = false;
   blocked_endpoints_.clear();
+  no_progress_memory_.clear();
+  no_progress_cancel_id_.reset();
   all_blocked_since_ns_.reset();
   clear_post_goal_wait_state();
   clear_active_goal_progress_state();
@@ -1429,6 +1453,7 @@ if (!active_goal_cost_status.has_value()) {
   SuppressionFilterMetadata suppression_metadata;
   FrontierSequence filtered_frontiers = filter_frontiers_for_suppression(
     frontiers, &suppression_metadata);
+  filter_no_progress(filtered_frontiers, suppression_metadata);
   observe_candidate_batch(
     FrontierDecisionExportEvent::PREEMPTION_RESELECTION,
     snapshot,
@@ -1647,6 +1672,8 @@ void FrontierExplorerCore::issue_active_goal_cancel()
   pending_cancel_reason.reset();
   cancel_request_in_progress = true;
   set_goal_state(GoalLifecycleState::CANCELING);
+  no_progress_cancel_id_.reset();
+  if (reason == "FULL_NAVIGATION_NO_PROGRESS") {no_progress_cancel_id_ = current_dispatch_id;}
   callbacks.log_debug(reason);
   callbacks.log_info(
     "PREEMPTION_EVALUATED dispatch_id=" + std::to_string(current_dispatch_id) +
@@ -1681,6 +1708,7 @@ void FrontierExplorerCore::cancel_response_callback(
     return;
   }
 
+  if (!error_message.empty() || !cancel_accepted) {no_progress_cancel_id_.reset();}
   if (!error_message.empty()) {
     cancel_request_in_progress = false;
     tag_ch2_preemption_pending_ = false;
@@ -2036,6 +2064,7 @@ void FrontierExplorerCore::dispatch_goal_request(
 
 void FrontierExplorerCore::clear_active_goal_state()
 {
+  no_progress_cancel_id_.reset();
   // Clears all active lifecycle fields after terminal result/cancel.
   set_goal_state(GoalLifecycleState::IDLE);
   goal_handle.reset();
@@ -2188,6 +2217,15 @@ void FrontierExplorerCore::get_result_callback(
     } else if (status == action_msgs::msg::GoalStatus::STATUS_SUCCEEDED) {
       callbacks.log_info("Frontier goal reached");
     } else if (status == action_msgs::msg::GoalStatus::STATUS_CANCELED) {
+      if (exploration_enabled && accepted_return && active_goal_pose && cancel_request_in_progress &&
+        no_progress_cancel_id_ == dispatch_id && goal_kind == "tag_ch2_refinement" &&
+        is_full_plancost_strategy())
+      {
+        const auto & p = active_goal_pose->pose.position;
+        no_progress_memory_.remember({p.x, p.y}, callbacks.now_ns());
+        callbacks.log_info("NO_PROGRESS_MEMORY dispatch_id=" + std::to_string(dispatch_id) +
+          " x=" + std::to_string(p.x) + " y=" + std::to_string(p.y));
+      }
       // Expected during explicit preemption/cancel paths.
       callbacks.log_debug(goal_kind + " was canceled before completion");
       if (

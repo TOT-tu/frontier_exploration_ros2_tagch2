@@ -121,6 +121,7 @@ struct ExplorerHarness
         for (const auto & item : obs.candidates) {
           msg::TagCh2FrontierCandidate c;
           c.source_index = static_cast<std::uint32_t>(item.source_index);
+          c.pre_suppression_source_index = item.pre_suppression_source_index;
           c.center_cell_x = item.candidate.center_cell.first;
           c.center_cell_y = item.candidate.center_cell.second;
           c.has_goal_point = item.candidate.goal_point.has_value();
@@ -377,10 +378,110 @@ TEST(TagCh2V61ExplorerAcceptance, V624FutureAtDispatchStillRejected)
   EXPECT_TRUE(h.dispatches.empty());
 }
 
+TEST(TagCh2V61ExplorerAcceptance, V639CapacityAndExpiry)
+{
+  NoProgressMemory m;
+  m.remember({0, 0}, 0);
+  EXPECT_TRUE(m.contains({0.05, 0}, 1));
+  EXPECT_FALSE(m.contains({0.0501, 0}, 1));
+  m.remember({0.01, 0}, 100);
+  EXPECT_TRUE(m.contains({0, 0}, 15'000'000'000LL));
+  EXPECT_FALSE(m.contains({0, 0}, 15'000'000'100LL));
+  for (int i = 0; i < 5; ++i) {m.remember({double(i), 1}, i);}
+  EXPECT_FALSE(m.contains({0, 1}, 5));
+  for (int i = 1; i < 5; ++i) {EXPECT_TRUE(m.contains({double(i), 1}, 5));}
+  m.clear();
+  EXPECT_FALSE(m.contains({4, 1}, 6));
+}
+
+static FrontierSearchResult v639_search(bool alternate)
+{
+  FrontierSearchResult sr;
+  for (int x = 7; x <= (alternate ? 8 : 7); ++x) {
+    FrontierCandidate c{{double(x), 5.0}, {double(x), 5.0}, 8};
+    c.center_cell = {x, 5};
+    sr.frontiers.push_back(c);
+  }
+  return sr;
+}
+
+TEST(TagCh2V61ExplorerAcceptance, V639TerminalAndRelease)
+{
+  for (const std::string scenario : {"expiry", "new_session", "alternate", "lost", "unknown",
+    "aborted", "success", "normal", "rejected", "stale"})
+  {
+    SCOPED_TRACE(scenario);
+    ExplorerHarness h;
+    h.set_custom_search([&](const auto &) {return v639_search(scenario == "alternate");});
+    auto & c = *h.core;
+    c.try_send_next_goal();
+    ASSERT_EQ(h.decision_ids.size(), 1U);
+    h.deliver(h.make_ok_result());
+    ASSERT_EQ(h.dispatches.size(), 1U);
+    int id = h.dispatches[0].dispatch_id;
+    auto gh = std::make_shared<FakeGoalHandle>();
+    c.goal_response_callback(id, gh, true, "");
+    const auto & p = h.dispatches[0].goal_pose.pose.position;
+    const auto key = std::make_pair(p.x, p.y);
+    if (scenario == "normal") {
+      c.request_active_goal_cancel("ordinary preemption");
+    } else {
+      for (int k = 0; k <= 40; ++k) {
+        h.ros_ns += 500'000'000;
+        c.feedback_callback(3.0, id, {h.ros_ns, 1, 2, 0, 0});
+      }
+    }
+    ASSERT_EQ(gh->cancel_calls, 1);
+    gh->pending_cancel(scenario != "rejected", "");
+    EXPECT_FALSE(c.no_progress_memory_.contains(key, h.ros_ns));
+    c.get_result_callback(scenario == "stale" ? id-1 : id,
+      scenario == "aborted" ? 6 : scenario == "success" ? 4 : scenario == "unknown" ? 0 : 5,
+      0, "", scenario == "lost" ? "lost" : "");
+    const bool remember = scenario == "expiry" || scenario == "new_session" || scenario == "alternate";
+    ASSERT_EQ(c.no_progress_memory_.contains(key, h.ros_ns), remember);
+    if (!remember) {continue;}
+    if (scenario == "alternate") {
+      ASSERT_EQ(h.decision_ids.size(), 2U);
+      ASSERT_EQ(h.expected_source_indices.size(), 1U);
+      EXPECT_EQ(h.expected_source_indices.front(), 0U);
+      ASSERT_EQ(h.latest_batch->candidates.size(), 1U);
+      EXPECT_EQ(h.latest_batch->candidates.front().pre_suppression_source_index, 1U);
+      auto grid = make_grid(14, 14, 0);
+      grid.header.stamp.sec = h.ros_ns / 1000000000;
+      grid.header.stamp.nanosec = h.ros_ns % 1000000000;
+      c.local_costmap = OccupancyGrid2d(grid);
+      h.deliver(h.make_ok_result());
+      ASSERT_EQ(h.dispatches.size(), 2U);
+      EXPECT_DOUBLE_EQ(h.dispatches.back().goal_pose.pose.position.x, 8.0);
+      continue;
+    }
+    EXPECT_FALSE(h.exploration_completed);
+    ASSERT_EQ(h.decision_ids.size(), 1U);
+    if (scenario == "new_session") {
+      c.stop_exploration_session("test");
+      c.start_exploration_session();
+      EXPECT_FALSE(c.no_progress_memory_.contains(key, h.ros_ns));
+      continue;
+    }
+    h.steady_ns += 25'000'000'000LL;
+    h.ros_ns += 14'999'999'999LL;
+    c.try_send_next_goal();
+    EXPECT_FALSE(h.exploration_completed);
+    EXPECT_TRUE(c.exploration_enabled);
+    EXPECT_EQ(h.decision_ids.size(), 1U);
+    ++h.ros_ns;
+    c.try_send_next_goal();
+    EXPECT_EQ(h.decision_ids.size(), 2U);
+    EXPECT_FALSE(h.exploration_completed);
+  }
+}
+
 TEST(TagCh2V61ExplorerAcceptance, V621CancelBoundary)
 {
   for (int branch : {0, 1, 2}) {
     ExplorerHarness h;
+    // The continuation requires an eligible replacement. V639TerminalAndRelease covers a singleton.
+    h.set_custom_search([](const auto &) {return v639_search(true);});
     h.core->try_send_next_goal();
     const auto first = h.make_ok_result();
     h.deliver(first);

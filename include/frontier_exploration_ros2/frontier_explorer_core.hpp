@@ -17,6 +17,7 @@ limitations under the License.
 #pragma once
 
 #include "frontier_exploration_ros2/navigation_progress.hpp"
+#include "frontier_exploration_ros2/no_progress_memory.hpp"
 #include <map>
 #include <chrono>
 #include <deque>
@@ -360,6 +361,8 @@ public:
 
   using FeedbackPoint = std::pair<double, double>;
   std::map<FeedbackPoint, FeedbackPoint> blocked_endpoints_;
+  NoProgressMemory no_progress_memory_;
+  std::optional<int> no_progress_cancel_id_;
   struct EndpointWindow
   {
     bool valid{true};
@@ -710,6 +713,7 @@ private:
   bool suppression_enabled() const;
   bool suppression_runtime_active(int64_t now_ns) const;
   bool should_return_to_start_when_all_frontiers_suppressed() const;
+  bool filter_no_progress(FrontierSequence & sequence, SuppressionFilterMetadata & metadata);
   bool apply_block_feedback(FrontierSequence & sequence, SuppressionFilterMetadata & metadata);
   FrontierSequence filter_frontiers_for_suppression(
     const FrontierSequence & frontiers,

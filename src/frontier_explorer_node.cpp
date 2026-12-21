@@ -56,6 +56,12 @@ namespace
 constexpr std::size_t kStartupMapRateSampleCount = 3;
 constexpr double kStartupMapRateStabilityTolerance = 0.25;
 
+int64_t handoff_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 std::string make_candidate_export_session_id()
 {
   static std::atomic<std::uint64_t> sequence{0U};
@@ -468,6 +474,9 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     tag_ch2_decision_result_sub_ = this->create_subscription<msg::TagCh2DecisionResult>(
       "/explore/tag_ch2/decision_result", qos,
       [this](msg::TagCh2DecisionResult::ConstSharedPtr message) {
+        RCLCPP_INFO(get_logger(), "CH2_TIMING phase=result_rx session=%s decision=%llu ns=%lld",
+          message->session_id.c_str(), static_cast<unsigned long long>(message->decision_id),
+          static_cast<long long>(handoff_ns()));
         receiveTagCh2DecisionResult(message);
       });
   }
@@ -546,7 +555,10 @@ FrontierExplorerNode::FrontierExplorerNode(const rclcpp::NodeOptions & options)
     };
   callbacks.schedule_tag_ch2_recovery_timer = [this](std::chrono::milliseconds delay) {
       if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
-      tag_ch2_recovery_timer_ = this->create_wall_timer(delay, [this]() {
+      const auto start_ns = handoff_ns();
+      tag_ch2_recovery_timer_ = this->create_wall_timer(delay, [this, start_ns]() {
+          RCLCPP_INFO(get_logger(), "CH2_TIMING phase=recovery_timer ns=%lld end_ns=%lld",
+            static_cast<long long>(start_ns), static_cast<long long>(handoff_ns()));
           if (tag_ch2_recovery_timer_) {tag_ch2_recovery_timer_->cancel();}
           if (core_ && runtime_state_ == RuntimeState::RUNNING && core_->exploration_enabled) {
             core_->set_tag_ch2_recovery_waiting(false);
@@ -1727,7 +1739,11 @@ bool FrontierExplorerNode::requestTagCh2Decision(
   request.request_mode = core_ && core_->tag_ch2_baseline_fallback_pending() ?
     msg::TagCh2DecisionRequest::REQUEST_MODE_BASELINE_FALLBACK :
     msg::TagCh2DecisionRequest::REQUEST_MODE_REFINEMENT;
+  const auto begin_ns = handoff_ns();
   tag_ch2_decision_request_pub_->publish(request);
+  RCLCPP_INFO(get_logger(), "CH2_TIMING phase=request session=%s decision=%llu ns=%lld end_ns=%lld",
+    request.session_id.c_str(), static_cast<unsigned long long>(request.decision_id),
+    static_cast<long long>(begin_ns), static_cast<long long>(handoff_ns()));
   ++tag_ch2_decision_request_count_;
   return true;
 }
@@ -1799,11 +1815,16 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
   goal_request.pose = request.goal_pose;
 
   rclcpp_action::Client<NavigateToPose>::SendGoalOptions options;
-  options.goal_response_callback = [this, dispatch_id = request.dispatch_id](
+  options.goal_response_callback = [this, dispatch_id = request.dispatch_id,
+    decision = request.tag_ch2_decision_id, session = request.tag_ch2_session_id](
     std::shared_ptr<NavigateGoalHandle> goal_handle)
     {
       std::shared_ptr<GoalHandleInterface> wrapped_handle;
       bool accepted = static_cast<bool>(goal_handle);
+      RCLCPP_INFO(get_logger(),
+        "CH2_TIMING phase=goal_response session=%s decision=%llu dispatch=%d accepted=%d ns=%lld",
+        session.c_str(), static_cast<unsigned long long>(decision), dispatch_id, int(accepted),
+        static_cast<long long>(handoff_ns()));
       if (accepted) {
         const auto uuid = goal_uuid_string(goal_handle);
         navigate_goal_uuid_by_dispatch_[dispatch_id] = uuid;
@@ -1866,6 +1887,8 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
   options.result_callback = [this, dispatch_id = request.dispatch_id](
     const NavigateGoalHandle::WrappedResult & wrapped_result)
     {
+      RCLCPP_INFO(get_logger(), "CH2_TIMING phase=terminal dispatch=%d ns=%lld",
+        dispatch_id, static_cast<long long>(handoff_ns()));
       const int status = mapResultCodeToGoalStatus(wrapped_result.code);
       int error_code = 0;
       std::string error_msg;
@@ -1888,7 +1911,12 @@ void FrontierExplorerNode::dispatchGoalRequest(const GoalDispatchRequest & reque
     };
 
   try {
+    const auto begin_ns = handoff_ns();
     navigate_to_pose_client_->async_send_goal(goal_request, options);
+    RCLCPP_INFO(get_logger(),
+      "CH2_TIMING phase=goal_send session=%s decision=%llu dispatch=%d ns=%lld",
+      request.tag_ch2_session_id.c_str(), static_cast<unsigned long long>(request.tag_ch2_decision_id),
+      request.dispatch_id, static_cast<long long>(begin_ns));
   } catch (const std::exception & exc) {
     core_->goal_response_callback(
       request.dispatch_id,
