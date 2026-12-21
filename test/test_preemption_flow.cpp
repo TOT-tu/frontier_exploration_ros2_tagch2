@@ -522,7 +522,15 @@ TEST(PreemptionFlowTests, TagCh2RequiresStableReplacementBeforeCancel)
       return result;
     };
 
+  std::string observation;
+  core->callbacks.log_info = [&](const std::string & msg) {
+      if (msg.find("PREEMPTION_SKIPPED_NO_STABLE_REPLACEMENT") != std::string::npos) {
+        observation = msg;
+      }
+    };
   core->consider_preempt_active_goal("map");
+  EXPECT_NE(observation.find("replacement_goal="), std::string::npos);
+  EXPECT_NE(observation.find("hits=1 required=2"), std::string::npos);
   EXPECT_EQ(fake_handle->cancel_calls, 0);
   EXPECT_EQ(tag_decision_requests, 0);
 

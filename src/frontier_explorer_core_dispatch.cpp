@@ -1523,8 +1523,19 @@ if (!active_goal_cost_status.has_value()) {
     const bool stable_replacement = blocked_goal_requires_cancel ||
       has_stable_replacement_candidate(filtered_frontiers);
     if (!stable_replacement) {
+      const auto ref = frontier_reference_point(filtered_frontiers.front());
+      const auto goal = frontier_position(filtered_frontiers.front());
       callbacks.log_info(
         "PREEMPTION_SKIPPED_NO_STABLE_REPLACEMENT dispatch_id=" +
+        std::to_string(current_dispatch_id) +
+        " reveal_m=" + (visible_reveal_length ? std::to_string(*visible_reveal_length) : "NA") +
+        " remaining_m=" + std::to_string(active_goal_distance) +
+        " replacement_ref=" + std::to_string(ref.first) + "," + std::to_string(ref.second) +
+        " replacement_goal=" + std::to_string(goal.first) + "," + std::to_string(goal.second) +
+        " hits=" + std::to_string(replacement_candidate_hits) +
+        " required=" + std::to_string(replacement_required_hits) +
+        " candidates=" + std::to_string(filtered_frontiers.size()) +
+        " active_dispatch=" +
         std::to_string(current_dispatch_id) +
         " session_id=" + params.tag_ch2_candidate_export_session_id +
         " navigation_opportunity_id=" +
